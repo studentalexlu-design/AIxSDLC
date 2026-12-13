@@ -7,12 +7,31 @@ $Script = '.codex/scripts/agent-lint.ps1'
 $Scratch = Join-Path ([IO.Path]::GetTempPath()) 'codex-agent-lint-tests'
 
 # 與正式 agent 同形的最小 AGENT-CORE 區塊。內容不必與正式版相同 ——
-# 檢查 1 驗的是「所有 agent 之間逐字相同」，不是「與某個基準相同」。
+# 檢查 1 驗的是「所有子代理之間逐字相同」，不是「與某個基準相同」。
 $Core = @'
 <!-- AGENT-CORE:BEGIN v8 — 測試用 -->
 ## 共用核心
 - 測試用最小核心。
 <!-- AGENT-CORE:END -->
+'@
+
+# 帶回傳合約那一行的核心：檢查 1 拿它的 STATUS 跟 AGENTS.md 列的比。上面那份沒有這一行 → 不比，其餘案例不受影響。
+$CoreWithStatus = @'
+<!-- AGENT-CORE:BEGIN v8 — 測試用 -->
+## 共用核心
+- 測試用最小核心。
+
+STATUS: completed | partial | blocked
+<!-- AGENT-CORE:END -->
+'@
+
+# 乾淨設定的委派表（New-CleanScratch 用的同一份）：只路由 sa-analyst。
+$ScratchRouteTable = @'
+## 委派
+
+| 要什麼 | 給誰 | mode |
+|---|---|---|
+| 查現況 | `sa-analyst` | `analyze` |
 '@
 
 function New-ScratchAgent {
@@ -40,23 +59,19 @@ $Body
 # agent，② 到 ⑤ 全部委派不出去。scratch 這裡照同樣的形狀擺。
 $ScratchOrchFile = Join-Path $Scratch 'AGENTS.md'
 
+# orchestrator 不內嵌 AGENT-CORE（檢查 1 會擋）；要測那個形狀時才傳 -CoreBlock。
 function New-ScratchOrchestrator {
-    param([string]$Body, [string]$CoreBlock = $Core)
+    param([string]$Body, [string]$CoreBlock = '')
     New-Item -ItemType Directory -Path $Scratch -Force | Out-Null
-    Set-Content $ScratchOrchFile -Value "# bdd-orchestrator`n`n$CoreBlock`n`n$Body" -NoNewline
+    $head = if ($CoreBlock) { "$CoreBlock`n`n" } else { '' }
+    Set-Content $ScratchOrchFile -Value "# bdd-orchestrator`n`n$head$Body" -NoNewline
     return $ScratchOrchFile
 }
 
 # 一組乾淨的 scratch 設定：orchestrator + 一個被正確路由到的子代理。
 function New-CleanScratch {
     Remove-Item $Scratch -Recurse -Force -ErrorAction SilentlyContinue
-    New-ScratchOrchestrator @'
-## 委派
-
-| 要什麼 | 給誰 | mode |
-|---|---|---|
-| 查現況 | `sa-analyst` | `analyze` |
-'@ | Out-Null
+    New-ScratchOrchestrator $ScratchRouteTable | Out-Null
     New-ScratchAgent 'sa-analyst' '查現況並回選項。' | Out-Null
     return $Scratch
 }
@@ -131,13 +146,13 @@ Describe-Suite 'agent-lint / 基準' {
         Assert-Equal 0 $r.exit "stderr: $($r.stderr)"
     }
 
-    It-Should '-Json 輸出可解析且回報 3 個子代理 ＋ 4 個核心檔' {
-        # 3 個子代理 toml，加上 orchestrator（AGENTS.md）＝ 4 個檔要維持核心逐字一致。
+    It-Should '-Json 輸出可解析且回報 3 個子代理 ＋ 3 個核心檔' {
+        # 3 個子代理 toml 要維持核心逐字一致；orchestrator（AGENTS.md）不內嵌核心，不算在內。
         $r = Invoke-Script $Script -Params @{ Json = $true }
         $j = $r.stdout | ConvertFrom-Json
         Assert-True $j.passed
         Assert-Equal 3 $j.subagent_count
-        Assert-Equal 4 $j.core_block_files
+        Assert-Equal 3 $j.core_block_files
         Assert-True $j.core_block_sync
     }
 
@@ -155,17 +170,56 @@ Describe-Suite 'agent-lint / 檢查 1：共用核心一致性' {
     It-Should '核心區塊漂移必須紅燈' {
         # 內嵌重複是刻意的（prompt cache 只認逐字相同的前綴），
         # 代價就是漂移風險。這個檢查是唯一在守它的東西。
+        # 比對只在子代理之間（AGENTS.md 不內嵌核心），所以要兩個子代理、而且都有路由。
         New-CleanScratch | Out-Null
-        New-ScratchAgent 'sa-analyst' '查現況並回選項。' -CoreBlock @'
+        New-ScratchOrchestrator ($ScratchRouteTable + "`n| 實作 | ``implementer`` | ``build`` |") | Out-Null
+        New-ScratchAgent 'implementer' '寫程式。' | Out-Null
+        try {
+            $r = Invoke-Lint
+            Assert-Equal 0 $r.exit "前提：兩個子代理、核心相同要綠燈；stderr: $($r.stderr)"
+            New-ScratchAgent 'sa-analyst' '查現況並回選項。' -CoreBlock @'
 <!-- AGENT-CORE:BEGIN v8 — 測試用 -->
 ## 共用核心
 - 測試用最小核心（被改過的版本）。
 <!-- AGENT-CORE:END -->
 '@ | Out-Null
-        try {
             $r = Invoke-Lint
             Assert-Equal 2 $r.exit '檢查 1 沒有觸發'
             Assert-Match 'agent-core-drift' $r.stderr
+        } finally { Remove-Item $Scratch -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    It-Should 'AGENTS.md 內嵌核心必須紅燈' {
+        # 核心是寫給子代理的（缺 mode 就回 blocked、不准問使用者）。留在 AGENTS.md，orchestrator 會照它把只丟一句話的
+        # 使用者擋回去，子代理每次 spawn 也讀兩份。最可能出現在使用者自己合併過、還是舊版的 AGENTS.md。
+        New-CleanScratch | Out-Null
+        New-ScratchOrchestrator $ScratchRouteTable -CoreBlock $Core | Out-Null
+        try {
+            $r = Invoke-Lint
+            Assert-Equal 2 $r.exit '檢查 1 沒有擋下內嵌在 AGENTS.md 的核心'
+            Assert-Match 'orchestrator-has-core' $r.stderr
+        } finally { Remove-Item $Scratch -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    It-Should 'AGENTS.md 列的 STATUS：跟核心一樣 → 綠燈；少一種 → 紅燈；整行沒有 → 紅燈' {
+        # orchestrator 不讀核心，只靠「委派」那一行認得子代理回來的 STATUS。核心加了一種而那一行沒跟上，
+        # 那一種回來時 orchestrator 沒有規則可以接 —— 沒有錯誤訊息，只是接錯。
+        New-CleanScratch | Out-Null
+        New-ScratchAgent 'sa-analyst' '查現況並回選項。' -CoreBlock $CoreWithStatus | Out-Null
+        try {
+            New-ScratchOrchestrator ($ScratchRouteTable + "`n子代理回 ``STATUS: completed | partial | blocked``。") | Out-Null
+            $r = Invoke-Lint
+            Assert-Equal 0 $r.exit "對得上的 STATUS 被擋了；stderr: $($r.stderr)"
+
+            New-ScratchOrchestrator ($ScratchRouteTable + "`n子代理回 ``STATUS: completed | blocked``。") | Out-Null
+            $r = Invoke-Lint
+            Assert-Equal 2 $r.exit 'AGENTS.md 少列一種 STATUS 卻通過了'
+            Assert-Match 'orchestrator-status-drift' $r.stderr
+
+            New-ScratchOrchestrator $ScratchRouteTable | Out-Null
+            $r = Invoke-Lint
+            Assert-Equal 2 $r.exit 'AGENTS.md 沒列 STATUS 卻通過了'
+            Assert-Match 'orchestrator-status-missing' $r.stderr
         } finally { Remove-Item $Scratch -Recurse -Force -ErrorAction SilentlyContinue }
     }
 

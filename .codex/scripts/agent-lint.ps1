@@ -5,11 +5,11 @@
 # agent 不能再 spawn，所以 orchestrator 一旦有了 agent 定義檔就會被當成子代理叫起來，
 # 然後委派不出去。檢查 3 因此多守一條：`bdd-orchestrator.toml` 不得出現在 $AgentDir。
 #
-# 共用核心刻意內嵌在每個檔（系統提示內，可跨同 agent 重複呼叫命中 cache），
+# 共用核心刻意內嵌在每個子代理 toml（系統提示內，可跨同 agent 重複呼叫命中 cache），
 # 而不是執行期讀共用檔。內嵌會帶來漂移風險 —— 本腳本把「重複」變成「被強制一致的重複」。
 #
 # 檢查項：
-#   1. AGENT-CORE 區塊在所有 agent（含 AGENTS.md）中逐字相同
+#   1. AGENT-CORE 區塊在所有子代理 toml 中逐字相同；AGENTS.md 不內嵌它，但列的 STATUS 要跟它對得上
 #   2. TOML 結構：''' 配對、必要 key 齊全、name 與檔名一致
 #   3. agent 名冊與 orchestrator 委派表雙向一致，且 orchestrator 不得是可被 spawn 的 agent
 #      （沒被路由到的 agent 永遠不會被叫起來；路由到不存在的 agent 會在執行期才炸）
@@ -81,7 +81,7 @@ $agents = @(Get-ChildItem $AgentDir -Filter *.toml -ErrorAction SilentlyContinue
 if (-not $agents) { Write-Error "no agent toml under $AgentDir"; exit 2 }
 
 # 受檢文件 = 子代理 toml ＋ orchestrator（AGENTS.md）。
-# 檢查 1／4／5／6 對兩者一視同仁；只有檢查 2（TOML 結構）僅適用於 toml。
+# 檢查 4／5／6 對兩者一視同仁；檢查 2（TOML 結構）只看 toml；檢查 1 兩邊要求相反（toml 要有核心、AGENTS.md 不得有）。
 $docs = [ordered]@{}
 foreach ($a in $agents) {
     $docs[$a.BaseName] = [pscustomobject]@{ Label = $a.Name; Text = (Get-Content $a.FullName -Raw) }
@@ -96,11 +96,22 @@ if (Test-Path $OrchestratorFile) {
           'orchestrator 的指令就是這個檔（最上層對話讀的那份）—— 缺檔則整套流程沒有入口'
 }
 
-# ---- 1. AGENT-CORE 區塊逐字一致 ----
+# ---- 1. AGENT-CORE 區塊逐字一致（只在子代理之間）----
+# 核心是寫給子代理的：不准問使用者、缺 mode／feature-id／path 就回 blocked、回傳合約。orchestrator（AGENTS.md）不內嵌：
+# 它的呼叫者是人，「缺輸入就回 blocked」放在那裡得另寫一段抵銷；子代理每次 spawn 也收到整份 AGENTS.md，等於讀兩份核心。
+# orchestrator 要知道的只有子代理回來的 STATUS 有哪幾種 —— 核心加了一種、AGENTS.md 沒跟上，那一種回來時它沒有規則可以接，
+# 而且不會有任何錯誤訊息。所以這裡守兩件事：AGENTS.md 不得有核心區塊、它列的 STATUS 跟核心的一樣。
 $coreRe = '(?s)<!-- AGENT-CORE:BEGIN.*?<!-- AGENT-CORE:END -->'
 $cores = @{}
 foreach ($k in $docs.Keys) {
     $m = [regex]::Match($docs[$k].Text, $coreRe)
+    if ($k -eq $Orchestrator) {
+        if ($m.Success) {
+            Add-V 'orchestrator-has-core' $docs[$k].Label `
+                  '刪掉 AGENT-CORE 區塊 —— 那是寫給子代理的（缺輸入就回 blocked、不准問使用者），orchestrator 的呼叫者是人；它要知道的 STATUS 寫在「委派」那一節'
+        }
+        continue
+    }
     if (-not $m.Success) {
         Add-V 'missing-agent-core' $docs[$k].Label '內嵌 AGENT-CORE 區塊（從任一現有 agent 複製）'
         continue
@@ -112,6 +123,26 @@ if ($cores.Count -gt 1) {
     foreach ($k in ($cores.Keys | Sort-Object)) {
         if ($cores[$k] -ne $ref) {
             Add-V 'agent-core-drift' $k '共用核心已漂移；與其他 agent 的區塊同步（必須逐字相同）'
+        }
+    }
+}
+function Get-StatusValues([string]$text) {
+    $m = [regex]::Match($text, 'STATUS:\s*([a-z]+(?:\s*\|\s*[a-z]+)+)')
+    if (-not $m.Success) { return $null }
+    return @($m.Groups[1].Value -split '\s*\|\s*' | Sort-Object)
+}
+if ($cores.Count -gt 0 -and $docs.Contains($Orchestrator)) {
+    # @(…)[0]：只有一個子代理時 Sort-Object 回的是字串本身，[0] 會變成它的第一個字元。
+    $coreStatus = Get-StatusValues $cores[@($cores.Keys | Sort-Object)[0]]
+    if ($coreStatus) {
+        $orchLabel  = $docs[$Orchestrator].Label
+        $orchStatus = Get-StatusValues $docs[$Orchestrator].Text
+        if (-not $orchStatus) {
+            Add-V 'orchestrator-status-missing' $orchLabel `
+                  "在「委派」那一節寫一行子代理回來的 STATUS: $($coreStatus -join ' | ')，各是什麼意思 —— 少了它，orchestrator 不知道每一種回來時怎麼接"
+        } elseif (($orchStatus -join '|') -ne ($coreStatus -join '|')) {
+            Add-V 'orchestrator-status-drift' "$orchLabel 列的 STATUS 是 $($orchStatus -join '／')，核心是 $($coreStatus -join '／')" `
+                  '照核心的回傳合約改 AGENTS.md 那一行 —— 核心有、AGENTS.md 沒有的那一種回來時，orchestrator 沒有規則可以接'
         }
     }
 }
@@ -831,9 +862,9 @@ if ((Get-Command Get-ClaudeExpectedFiles -CommandType Function -ErrorAction Igno
 $summary = [pscustomobject]@{
     passed           = ($violations.Count -eq 0)
     subagent_count   = $agents.Count
-    # 子代理 toml ＋ orchestrator（AGENTS.md）—— 這些檔的 AGENT-CORE 必須逐字相同。
-    core_block_files = $docs.Count
-    core_block_sync  = ($cores.Count -eq $docs.Count -and
+    # 子代理 toml —— 這些檔的 AGENT-CORE 必須逐字相同（orchestrator 不內嵌，見檢查 1）。
+    core_block_files = $agents.Count
+    core_block_sync  = ($cores.Count -eq $agents.Count -and
                         ($violations | Where-Object rule -eq 'agent-core-drift').Count -eq 0)
     violation_count  = $violations.Count
     violations       = $violations
