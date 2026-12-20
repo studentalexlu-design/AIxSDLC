@@ -1111,6 +1111,7 @@ Describe-Suite 'agent-lint / 檢查 14：schema 與各腳本的常數一致' {
         @{ name = 'schema 的 update.check 多一個 weekly（腳本不認得，照 daily 算）'; rel = 'bdd/sdlc.config.schema.json'; from = '"enum": ["daily", "never"]'; to = '"enum": ["daily", "never", "weekly"]' }
         @{ name = 'schema 的 update.source 不認 gitea:（UI 說不合法、check-update 卻認得）'; rel = 'bdd/sdlc.config.schema.json'; from = '(?:github|gitlab|gitea):'; to = '(?:github|gitlab):' }
         @{ name = 'sdlc.ps1 的 $ReleaseSourcePattern 多認 forgejo:（schema 不給設、check-update 卻認得）'; rel = 'scripts/sdlc.ps1'; from = '(?:github|gitlab|gitea):'; to = '(?:github|gitlab|gitea|forgejo):' }
+        @{ name = 'schema 的 skills.sources[].source 准空字串（空的來源，skills update 認不得）'; rel = 'bdd/sdlc.config.schema.json'; from = '"pattern": "^(?:https'; to = '"pattern": "^$|^(?:https' }
         @{ name = 'guideline-gate 多認一個 severity（schema 會把它標成錯）'; rel = 'scripts/guideline-gate.ps1'; from = "`$Severities = @('block', 'warn')"; to = "`$Severities = @('block', 'warn', 'info')" }
     )
     foreach ($c in $cases) {

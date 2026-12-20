@@ -31,7 +31,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Position = 0)]
-    [ValidateSet('install', 'update', 'check-update', 'apply', 'set', 'tune', 'doctor', 'whatsnew', 'fetch', 'models', 'learn', 'managed-hooks', 'trust-hooks', 'git-hooks', 'lab')]
+    [ValidateSet('install', 'update', 'check-update', 'apply', 'set', 'tune', 'doctor', 'whatsnew', 'fetch', 'models', 'learn', 'managed-hooks', 'trust-hooks', 'git-hooks', 'lab', 'skills')]
     [string]$Command = 'doctor',
 
     [string]$Source,                       # 發佈物根目錄；預設 = 本腳本所在的工作流根
@@ -45,7 +45,7 @@ param(
     [switch]$Apply,                        # set 用：寫完順便 apply 一次（不管改了幾個值）
     [switch]$Preview,                      # set／update 用：只驗、只列出會改什麼，一個字都不寫
     [switch]$ApplyProposal,                # tune 用：把**存下來的那份**提議寫回設定檔（不重算）
-    [string[]]$Only,                       # tune -ApplyProposal 用：只套這幾個 agent（逗號分隔也可以）
+    [string[]]$Only,                       # tune -ApplyProposal 用：只套這幾個 agent；skills update 用：只動這幾個來源（逗號分隔也可以）
     [switch]$IfDue,                        # check-update 用：照 update.check 的頻率決定要不要真的連網
     [string]$SourceUrl,                    # fetch 用：發佈物來源（寫法見 $ReleaseSourcePattern；不給就找 sdlc.config.json 的 update.source，再找 -Source 版本檔的 source）
     [string]$CacheDir,                     # fetch 用：下載回來的發佈物放哪（預設 LocalApplicationData/codex-sdlc/payloads）
@@ -156,6 +156,9 @@ if (Test-Path -LiteralPath $WorkspaceLib) { . $WorkspaceLib }
 # Claude Code 那半：哪些檔是這套的、CLAUDE.md 的那一段（pack、agent-lint 用同一份）。只複製了這支腳本時沒有它 —— 那時只管 Codex 那半。
 $ClaudeLib = Join-Path $PSScriptRoot 'lib/claude-code.ps1'
 if (Test-Path -LiteralPath $ClaudeLib) { . $ClaudeLib }
+# 團隊共用的 skill（skills check／update／pack，doctor 的 skills 一節）。只複製了這支腳本時沒有它 —— skills 指令會說找不到。
+$SkillLib = Join-Path $PSScriptRoot 'lib/skill-sources.ps1'
+if (Test-Path -LiteralPath $SkillLib) { . $SkillLib }
 
 # 路徑不存在時給一句人看得懂的話，而不是讓 Resolve-Path 丟出堆疊 ——
 # 「擋下的理由跟使用者要做的事無關，而且他也修不了」是這套流程踩過兩次的失敗形狀。
@@ -229,6 +232,17 @@ function Get-ToolFileList([string]$root) {
     # Claude Code 那半（.claude/agents、.claude/skills）只認從這裡的 toml／skills 推得出名字的那幾個 —— 其餘是使用者自己的。
     if (Get-Command Get-ClaudeToolFiles -CommandType Function -ErrorAction Ignore) { $out += @(Get-ClaudeToolFiles $root) }
     return @($out | Where-Object { $_ -ne $ManifestRel } | Sort-Object -Unique)
+}
+
+# 這份發佈物的退役清單：以前出貨過、這一版沒有的檔（pack 從 git 歷史算，寫在 manifest 的 retired；5.5.1 起）。
+# update 只刪這張清單上的 —— 基準線上有、這一版沒有、又不在清單上的是使用者自己的（5.5.0 以前的 update 會把它們記進基準線）。
+# 回 $null = 這份發佈物沒有這張清單（5.5.0 以前打的、沒有 manifest 的）：呼叫端照舊的刪法。
+function Get-RetiredFiles([string]$root) {
+    $m = Read-JsonFile (Join-Path $root $ManifestRel)
+    if (-not $m -or -not $m.PSObject.Properties['retired']) { return $null }
+    $set = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($r in @($m.retired)) { if ($r) { [void]$set.Add([string]$r) } }
+    return , $set
 }
 
 function Read-JsonFile([string]$path) {
@@ -2406,7 +2420,9 @@ function Invoke-Install {
     # 記進基準線，下一次升級就被當成沒動過的工具檔蓋掉。
     $recordSet = if ($Adopt) {
         $claudeExpected = if (Get-Command Get-ClaudeExpectedFiles -CommandType Function -ErrorAction Ignore) { Get-ClaudeExpectedFiles $Target } else { @{} }
-        @(Get-ToolFileList $Target | Where-Object {
+        # 有退役清單時，只接管這一版有的、或以前出貨過的檔 —— 其餘是使用者自己的（例如自己加的 skill），記進基準線就會在下一次升級被刪。
+        $srcList = @(Get-ToolFileList $Source); $retired = Get-RetiredFiles $Source
+        @(Get-ToolFileList $Target | Where-Object { $null -eq $retired -or $_ -in $srcList -or $retired.Contains($_) } | Where-Object {
             -not $_.StartsWith('.claude/') -or ($claudeExpected.Contains($_) -and
                 (Get-ClaudeComparableText ([IO.File]::ReadAllBytes((Join-Path $Target $_)))) -ceq (Get-ClaudeComparableText $claudeExpected[$_]))
         })
@@ -2507,7 +2523,8 @@ function Invoke-Update {
     }
 
     $srcFiles = Get-ToolFileList $Source
-    $unchanged = @(); $modified = @(); $added = @(); $removed = @(); $claudeConflicts = @()
+    $retired = Get-RetiredFiles $Source
+    $unchanged = @(); $modified = @(); $added = @(); $removed = @(); $kept = @(); $claudeConflicts = @()
 
     foreach ($rel in $srcFiles) {
         $t = Join-Path $Target $rel
@@ -2520,7 +2537,10 @@ function Invoke-Update {
     }
     if (-not $degraded) {
         foreach ($p in $baseline.files.PSObject.Properties) {
-            if ($p.Name -notin $srcFiles -and (Test-Path (Join-Path $Target $p.Name))) { $removed += $p.Name }
+            if ($p.Name -notin $srcFiles -and (Test-Path (Join-Path $Target $p.Name))) {
+                # 不在退役清單上 = 沒有任何一版出貨過 = 使用者自己的，只是被 5.5.0 以前的 update 記進了基準線。
+                if ($null -eq $retired -or $retired.Contains($p.Name)) { $removed += $p.Name } else { $kept += $p.Name }
+            }
         }
     }
 
@@ -2537,6 +2557,7 @@ function Invoke-Update {
     $script:Data.modified  = @($modified)
     $script:Data.added     = @($added)
     $script:Data.removed   = @($removed)
+    $script:Data.kept      = @($kept)
     # guidelines/README.md 不在工具清單裡（guidelines/ 是使用者的），另外判斷：一字未改的舊版原廠才換。
     $readmeSwap = (Update-GuidelinesReadme $Target $Source $true) -eq 'will-replace'
     $script:Data.guidelinesReadme = if ($readmeSwap) { 'will-replace' } else { $null }
@@ -2561,11 +2582,25 @@ function Invoke-Update {
         Say ''
         Say "** 你改過的檔（$($modified.Count) 個）** —— 會先備份再覆蓋："
         foreach ($m in $modified) { Say "   $m" }
+        # 其中是 skill 來源裝的 = 這一版新加的內建 skill 跟團隊的同名。內建優先（流程要用這個名字）；
+        # 下一次 skills update 會把它列成撞名、從那個來源的基準線拿掉。
+        if (Get-Command Get-SkillStates -CommandType Function -ErrorAction Ignore) {
+            $states = Get-SkillStates
+            foreach ($sn in $states.Keys) {
+                $hit = @($modified | Where-Object { (Get-StateFiles $states[$sn]).Contains($_) })
+                if ($hit.Count) { Warn "其中 $($hit -join '、') 是 skill 來源 $sn 裝的，跟這一版新加的內建 skill 同名 —— 換成內建的（先備份）。請 $sn 那邊改名。" }
+            }
+        }
     }
     if ($removed.Count -gt 0) {
         Say ''
         Say "** 這一版刪掉的檔（$($removed.Count) 個）** —— 會備份後刪除（留著的症狀通常是靜默的）："
         foreach ($m in $removed) { Say "   $m" }
+    }
+    if ($kept.Count -gt 0) {
+        Say ''
+        Say "這幾個檔沒有任何一版出貨過，是你自己的（舊版的 update 把它們記成了工具檔）—— 不動，也不再記在基準線上（$($kept.Count) 個）："
+        foreach ($m in $kept) { Say "   $m" }
     }
     # 這一版的說明：先找檔名對得上新版號的那幾條（4.7.0 → v47*），沒有才退回第一條。
     # 拿錯條目的代價是使用者照著**別的版本**的說明做升級決定。
@@ -2678,8 +2713,10 @@ function Invoke-Update {
     elseif ($script:Data.sourceFilled) { Say "$ConfigFile：update.source 原本是空的，補上 $($script:Data.sourceFilled) —— 從此查得到新版。" }
     elseif ($oldSrc -and -not (Get-ReleaseRepo $oldSrc)) { Warn "update.source 認不得（$oldSrc）—— 更新通知查不到。$ReleaseSourceHint：pwsh .codex/scripts/sdlc.ps1 set update.source=<網址>" }
 
+    # 基準線只記這一版發佈物的檔（跟 install 一樣「只記我們寫出去的」）。掃目標的 .codex／.agents 來記的話，
+    # 使用者自己放進去的 skill、toml 會在這裡被記成工具檔，下一次升級就被判成「這一版刪掉的」刪掉。
     $bl = [ordered]@{}
-    foreach ($rel in (Get-ToolFileList $Target)) {
+    foreach ($rel in $srcFiles) {
         if ($rel -in $claudeConflicts) { continue }
         $p = Join-Path $Target $rel
         if (Test-Path $p) { $bl[$rel] = Get-ComparableSha $Target $rel }
@@ -3456,6 +3493,18 @@ function Invoke-Doctor {
     }
     if ($newer -and $cache.seen -ne $cache.latest) { Say "有新版 $($cache.latest) —— pwsh .codex/scripts/sdlc.ps1 whatsnew" }
 
+    # 團隊共用的 skill：跟更新一樣只讀快取（skills check 寫的），不連網。
+    $script:Data.skills = [ordered]@{ sources = @() }
+    if (Get-Command Get-SkillSourcesStatus -CommandType Function -ErrorAction Ignore) {
+        $script:Data.skills.sources = Get-SkillSourcesStatus $cfg
+        foreach ($s in $script:Data.skills.sources) {
+            if ($s.error -eq 'removed-from-config') { Warn "skill 來源 $($s.name) 已經不在設定檔裡，它裝的 skill 還在 —— 跑 pwsh .codex/scripts/sdlc.ps1 skills update 收掉。" }
+            elseif ($s.error) { Warn "skill 來源 $(if ($s.name) { $s.name } else { '（沒有名稱）' }) 的設定不對（$($s.error)）—— 看 sdlc.config.json 的 skills.sources。" }
+            elseif (-not $s.installed) { Say "skill 來源 $($s.name)：還沒裝 —— pwsh .codex/scripts/sdlc.ps1 skills update" }
+            elseif ($s.newer) { Say "skill 來源 $($s.name)：有新版 $($s.latest)（已裝 $($s.installed)）—— pwsh .codex/scripts/sdlc.ps1 skills update" }
+        }
+    }
+
     # 編輯器那一層：只報、不擋（它是整台機器共用的，不是這個專案的健康狀態）。
     $ext = @(Get-InstalledExtensions)
     $script:Data.editor = [ordered]@{ installed = @($ext | ForEach-Object { [ordered]@{ product = $_.product; version = $_.version; jsonSchema = $_.jsonSchema; compatible = $_.compatible } }) }
@@ -4105,6 +4154,10 @@ $code = switch ($Command) {
     'trust-hooks'   { Invoke-TrustHooks }
     'git-hooks'     { Invoke-GitHooks }
     'lab'           { Invoke-Lab }
+    'skills'        {
+        if (Get-Command Invoke-Skills -CommandType Function -ErrorAction Ignore) { Invoke-Skills }
+        else { Warn "找不到 lib/skill-sources.ps1 —— 重跑 sdlc.ps1 update 補回工具檔。"; $script:Data.error = 'lib-missing'; 2 }
+    }
 }
 
 if ($Json) {

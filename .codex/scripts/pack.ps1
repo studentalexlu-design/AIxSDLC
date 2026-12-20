@@ -83,6 +83,19 @@ function Invoke-Utf8([scriptblock]$block) {
 }
 
 $Root = (Resolve-Path $Root).Path
+
+# 歷來出貨過的工具檔（git 歷史裡 .codex／.agents／AGENTS.md 出現過的每一個路徑）。--no-renames：改名前的舊路徑也要列出來。
+# 拿來算 manifest 的 retired（見下面「退役清單」）。不是 git repo、或是淺層 clone（歷史不完整）就不出貨 ——
+# 少列一個，那個檔在已安裝的專案裡就永遠刪不掉；而 retired 整張缺席的話，update 會退回 5.5.0 以前的刪法。
+function Get-ShippedHistory([string]$root) {
+    $inside = Invoke-Utf8 { & git -C $root rev-parse --is-inside-work-tree 2>$null }
+    if ($LASTEXITCODE -ne 0 -or [string]$inside -ne 'true') { Fail "$root 不是 git repo —— manifest 的退役清單從 git 歷史算，pack 要在 repo 裡跑。" }
+    if ([string](Invoke-Utf8 { & git -C $root rev-parse --is-shallow-repository 2>$null }) -eq 'true') { Fail '這是淺層 clone（歷史不完整）—— 退役清單會漏列，先 git fetch --unshallow。' }
+    $out = @(Invoke-Utf8 { & git -C $root -c core.quotePath=false log --format= --name-only --no-renames -- @($ToolRoots + $ToolFiles) 2>$null })
+    if ($LASTEXITCODE -ne 0) { Fail '讀不到 git 歷史 —— manifest 的退役清單從它算。' }
+    return @($out | Where-Object { $_ -and $_ -ne $ManifestRel } | Sort-Object -Unique)
+}
+
 $verFile = Join-Path $Root $VersionRel
 if (-not (Test-Path $verFile)) { Fail "找不到 $VersionRel" }
 $ver = Get-Content $verFile -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -135,6 +148,7 @@ if ($rmText -match 'guidelines-guide\.md' -and (Test-Path $stockFile)) {
 }
 
 # ---- 出貨前驗證 ----
+$history = Get-ShippedHistory $Root
 Push-Location $Root
 try {
     # -CodexHome ''：檢查 15 不看維護者自己 ~/.codex/config.toml 的 project_doc_max_bytes —— 出貨的 AGENTS.md 要在預設上限下讀得完。
@@ -215,7 +229,7 @@ try {
 
     # ---- manifest ----
     # 兩份 zip 各寫各的：manifest 是「這些檔是工具的、升級時我負責」的清單，含 Claude Code 的那一份要把 .claude/ 那幾個也列進去。
-    function Write-PackManifest([string]$dir, [string[]]$list) {
+    function Write-PackManifest([string]$dir, [string[]]$list, [string[]]$retired) {
         $sha = [Security.Cryptography.SHA256]::Create()
         $manifest = [ordered]@{}
         try {
@@ -233,9 +247,17 @@ try {
             'packed-at'             = (Get-Date).ToString('o')
             'file_count'            = $list.Count
             'files'                 = $manifest
+            'retired'               = @($retired)
         }) | ConvertTo-Json -Depth 6) + "`n"), $Utf8NoBom)
     }
-    Write-PackManifest $stage $files
+
+    # ---- 退役清單（manifest 的 retired）----
+    # 以前出貨過、這一版沒有的檔。update 只刪這張清單上的：基準線上有、這一版沒有、又不在清單上的是使用者自己的。
+    # 5.5.0 以前的 update 收尾時掃整個 .codex／.agents 重建基準線，使用者自己加的 skill、toml 就這樣被記成工具檔，
+    # 下一次升級被當成「這一版刪掉的」刪掉 —— 光修好基準線的寫法不夠，已經被記進去的那些在升上來的那一次照樣會被刪。
+    # $history 在出貨前驗證之前就讀好了（不是 git repo 就不必等完 lint 與測試才知道）。
+    $retired = @($history | Where-Object { $_ -notin $files })
+    Write-PackManifest $stage $files $retired
 
     # ---- 含 Claude Code 的那一份：同一份 staging（調校已清掉）加上 Claude Code 讀的檔 ----
     # 只有 Codex 的那一份照原本的方式（上面那個 staging，一個 .claude/ 的檔都沒有）。這一份是它的複本再加上
@@ -245,7 +267,13 @@ try {
     . (Join-Path $PSScriptRoot 'lib/claude-code.ps1')
     $claudeFiles = @(Export-ClaudeFiles $stageClaude $stageClaude)
     $filesClaude = @(($files + $claudeFiles) | Sort-Object -Unique)
-    Write-PackManifest $stageClaude $filesClaude
+    # .claude/ 的檔是產生的、不在 git 歷史裡：照產生規則從歷史裡的 toml 與 skills 推回去（lib/claude-code.ps1 的 Get-ClaudeExpectedFiles）。
+    $historyClaude = @(foreach ($h in $history) {
+        if ($h -match '^\.agents/skills/(.+)$') { "$ClaudeSkillsDir/$($Matches[1])" }
+        elseif ($h -match '^\.codex/agents/([^/]+)\.toml$') { "$ClaudeAgentsDir/$($Matches[1]).md" }
+    })
+    $retiredClaude = @(($history + $historyClaude) | Where-Object { $_ -notin $filesClaude } | Sort-Object -Unique)
+    Write-PackManifest $stageClaude $filesClaude $retiredClaude
     Say "Claude Code：含 Claude Code 的那一份多 $($claudeFiles.Count) 個檔（$ClaudeAgentsDir、$ClaudeSkillsDir，來源是 .codex/agents 與 .agents/skills）"
 
     # ---- VS Code extension（payload 已就緒）----

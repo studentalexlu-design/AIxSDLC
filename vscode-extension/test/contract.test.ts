@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  compareVersions, ContractError, MIN_WORKFLOW_VERSION, parseDlpGate, parseDoctor, parseEnvelope, parseFetch, parseGuidelineGate, parseInstall, parseRulesValidation, parseSet, parseTrust, parseUpdate, SUPPORTED_SCHEMA, MIN_TRUST_VERSION, TRUST_OK,
+  compareVersions, ContractError, MIN_WORKFLOW_VERSION, parseDlpGate, parseDoctor, parseEnvelope, parseFetch, parseGuidelineGate, parseInstall, parseRulesValidation, parseSet, parseSkillsCheck, parseSkillsUpdate, parseTrust, parseUpdate, SUPPORTED_SCHEMA, MIN_TRUST_VERSION, TRUST_OK,
 } from '../src/contract';
 import { doctorFixture } from './fixtures';
 
@@ -296,6 +296,12 @@ test('update -Preview：計畫的每一項都讀得到；升級完的 vsix 在 e
   }), 'update'));
   assert.equal(applied.vsix, 'C:/x/codex-sdlc-4.16.0.vsix');
   assert.equal(applied.downgrade, false, '4.16.0 以前的發佈物不給 downgrade —— 不能讀成 undefined');
+  assert.deepEqual(applied.kept, [], '5.5.1 以前的發佈物不給 kept —— 不能讀成 undefined');
+
+  const kept = parseUpdate(parseEnvelope(envelope('update', {
+    from: '5.5.0', to: '5.5.1', modified: [], removed: [], kept: ['.agents/skills/my-skill/SKILL.md'], result: 'preview',
+  }), 'update'));
+  assert.deepEqual(kept.kept, ['.agents/skills/my-skill/SKILL.md']);
 
   assert.throws(() => parseUpdate(parseEnvelope(envelope('update', { from: '1', to: '2', modified: [], downgrade: 'yes' }), 'update')), /downgrade/);
 });
@@ -309,4 +315,32 @@ test('doctor：models 段有就讀（4.15.0 起），沒有就是 undefined；�
   assert.equal(parseDoctor(parseEnvelope(envelope('doctor', doctorFixture()), 'doctor')).models, undefined);
   const broken = { ...doctorFixture(), models: { ...modelsFixture(), session: undefined } };
   assert.throws(() => parseDoctor(parseEnvelope(envelope('doctor', broken), 'doctor')), /\$\.data\.models\.session/);
+});
+
+test('團隊 skill（5.6.0）：doctor 的 skills 一節讀得到；更舊的 doctor 沒有 → 空的', () => {
+  const data = doctorFixture();
+  data.skills = { sources: [{ name: 'acme', installed: '1.0.0', latest: '1.1.0', newer: true, checkedAt: '2026-12-20T10:00:00Z', error: null }] };
+  const d = parseDoctor(parseEnvelope(envelope('doctor', data), 'doctor'));
+  assert.equal(d.skills[0].latest, '1.1.0');
+  assert.equal(d.skills[0].newer, true);
+  assert.deepEqual(parseDoctor(parseEnvelope(envelope('doctor', doctorFixture()), 'doctor')).skills, []);
+});
+
+test('skills update：計畫的每一項都讀得到；欄位型別不對 → 紅，說得出是哪一個', () => {
+  const plan = parseSkillsUpdate(parseEnvelope(envelope('skills', {
+    action: 'update', result: 'preview', backup: null,
+    sources: [{
+      name: 'acme', source: 'gitea:https://git.acme.local/team/skills', from: '1.0.0', to: '2.0.0', status: 'changes', reason: null,
+      pack: 'C:/cache/skill-packs/ab/2.0.0', added: [], updated: ['.agents/skills/a/SKILL.md'], modified: ['.agents/skills/b/SKILL.md'],
+      removed: ['.agents/skills/c/SKILL.md'], conflicts: [{ skill: 'safe-change', reason: 'builtin', with: null }],
+    }],
+  }), 'skills'));
+  assert.equal(plan.result, 'preview');
+  assert.deepEqual(plan.sources[0].modified, ['.agents/skills/b/SKILL.md']);
+  assert.equal(plan.sources[0].conflicts[0].reason, 'builtin');
+  assert.throws(() => parseSkillsUpdate(parseEnvelope(envelope('skills', { result: 'preview', sources: [{ name: 'acme', source: 'x', from: null, to: null, status: 'changes', reason: null, pack: null, added: 'a', updated: [], modified: [], removed: [], conflicts: [] }] }), 'skills')), /sources\[0\]\.added/);
+
+  const chk = parseSkillsCheck(parseEnvelope(envelope('skills', { action: 'check', status: 'checked', sources: [{ name: 'acme', source: 'x', installed: null, latest: '1.0.0', newer: true, status: 'newer' }] }), 'skills'));
+  assert.equal(chk.sources[0].status, 'newer');
+  assert.equal(chk.sources[0].installed, null);
 });

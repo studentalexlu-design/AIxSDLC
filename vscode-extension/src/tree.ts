@@ -7,7 +7,7 @@
 // 「未套用」也不是這裡自己記的狀態：它就是 doctor 的 tuning.stale，只是在寫完、doctor 還沒回來之前先標上。
 
 import type { ConfigSnapshot } from './config';
-import { compareVersions, type DoctorData } from './contract';
+import { compareVersions, type DoctorData, type SkillSourcePlan } from './contract';
 import { effortChoicesFor, matchesPattern, type Choice, type SettingsSchema } from './schema';
 import { issuesFromDoctor } from './status';
 
@@ -144,12 +144,13 @@ export interface StatusCard {
 const ACTION_LABEL: Record<string, string> = {
   'codexSdlc.mergeAgents': '合併', 'codexSdlc.repair': '補回', 'codexSdlc.apply': '套用', 'codexSdlc.openSettings': '去調校',
   'codexSdlc.openAdvanced': '去設定', 'codexSdlc.doctor': '健檢', 'codexSdlc.showOutput': '看輸出', 'codexSdlc.upgrade': '升級',
+  'codexSdlc.openFile': '開啟',
 };
 const cardAction = (c: NodeCommand | undefined): CardAction | undefined =>
   c && { label: ACTION_LABEL[c.command] ?? c.title, command: c.command, arguments: c.arguments };
 
 // 要處理的事 = 狀態區段裡亮紅／黃的那幾行。兩種刻意不算：
-//   - 新版：那是提示，不是待辦（卡片下面另外一顆小膠囊）。
+//   - 新版（工作流的、團隊 skill 的）：那是提示，不是待辦（卡片下面另外一顆小膠囊）。團隊 skill 的設定寫錯才算。
 //   - 調校未套用：那是你自己剛做的改動，不是危險 —— 「套用」在調校 view 的最上面。
 export function statusCard(i: TreeInput, status: SettingNode = statusSection(i)): StatusCard {
   const rows = status.children ?? [];
@@ -160,7 +161,7 @@ export function statusCard(i: TreeInput, status: SettingNode = statusSection(i))
     items.push({ level: n.tone === 'error' ? 'error' : 'warn', title: n.label, detail: n.tooltip, action: cardAction(n.command) });
   };
   for (const n of rows) {
-    if (n === quietNode || n.id === 'status/update') continue;
+    if (n === quietNode || n.id === 'status/update' || (n.id === 'status/skills' && n.tone !== 'error')) continue;
     if (n.id === 'status/issues') (n.children ?? []).forEach(push);
     else push(n);
   }
@@ -202,6 +203,8 @@ function statusSection(i: TreeInput): SettingNode {
   const merge = mergeNode(i);
   if (merge) children.push(merge);
   children.push(updateStatusNode(i));
+  const skills = skillsStatusNode(i);
+  if (skills) children.push(skills);
 
   // doctor 的其他問題。hooks 那一條上面已經有自己的一行，不重複。
   const issues = d ? issuesFromDoctor(d).filter((x) => !/hooks\.json/.test(x.badge)) : [];
@@ -304,6 +307,58 @@ function updateStatusNode(i: TreeInput): SettingNode {
   if (u.check === 'never') return { ...base, label: '更新檢查：關閉', tone: 'muted', tooltip: 'update.check = never —— 一條連線都沒有。' };
   if (!u.cached) return { ...base, label: '還沒檢查過更新', tone: 'muted', command: { command: 'codexSdlc.checkUpdate', title: '立即檢查更新' } };
   return { ...base, label: '已是最新', tone: 'ok', description: u.checkedAt ? `上次檢查 ${u.checkedAt.slice(0, 16).replace('T', ' ')}` : undefined };
+}
+
+// 團隊共用的 skill（5.6.0）：沒設任何來源就不出現。有要做的（有新版、還沒裝、設定檔拿掉了還沒收）→ 一行、點一下更新；
+// 設定寫錯 → 一行、點一下開設定檔。資料全部來自 doctor（只讀 skills check 寫的快取，不連網）。
+export function skillsStatusNode(i: Pick<TreeInput, 'doctor' | 'rootPath'>): SettingNode | undefined {
+  const list = i.doctor?.skills ?? [];
+  if (list.length === 0) return undefined;
+  const base = { id: 'status/skills', icon: 'library' };
+  const bad = list.filter((s) => s.error && s.error !== 'removed-from-config');
+  if (bad.length) {
+    return {
+      ...base, label: `團隊 skill：設定不對（${bad.map((s) => s.name || '沒有名稱').join('、')}）`, tone: 'error',
+      command: { command: 'codexSdlc.openFile', title: '開啟設定檔', arguments: [`${i.rootPath}/sdlc.config.json`] },
+      tooltip: 'sdlc.config.json 的 skills.sources：名稱只能是小寫英數與 -、不能重複；網址寫法跟 update.source 一樣。這一筆修好之前不會連網、也不會動任何檔。',
+    };
+  }
+  const todo = list.filter((s) => s.newer || !s.installed || s.error === 'removed-from-config');
+  if (todo.length) {
+    const what = todo.map((s) => s.error === 'removed-from-config' ? `${s.name} 要收掉` : !s.installed ? `${s.name} 還沒裝` : `${s.name} ${s.latest}`).join('、');
+    return {
+      ...base, label: `團隊 skill：${what}`, description: '點一下更新', tone: 'warn',
+      command: { command: 'codexSdlc.updateSkills', title: '更新團隊 skill' },
+      tooltip: '點一下會先列出會動哪些檔（新增、更新、你改過的先備份、拿掉的），可以先看差異，你確認了才寫。',
+    };
+  }
+  return {
+    ...base, label: `團隊 skill：已是最新（${list.length} 個來源）`, tone: 'ok',
+    description: list.map((s) => `${s.name} ${s.installed}`).join('、'),
+    command: { command: 'codexSdlc.updateSkills', title: '檢查並更新團隊 skill' },
+  };
+}
+
+// 確認對話框的內容：每個來源一段。只看 data，不從輸出的句子裡撈。
+export function describeSkillPlan(sources: SkillSourcePlan[]): string[] {
+  const conflictText: Record<string, string> = { builtin: '跟工作流內建的同名', 'other-source': '跟另一個來源的同名', unmanaged: '專案裡已有同名、不是這個來源裝的' };
+  const out: string[] = [];
+  const list = (xs: string[]) => xs.slice(0, 6).join('、') + (xs.length > 6 ? ` …等 ${xs.length} 個` : '');
+  // .claude/skills 是 .agents/skills 的同一份，只列一次。
+  const own = (xs: string[]) => xs.filter((x) => !x.startsWith('.claude/'));
+  for (const s of sources) {
+    if (s.status === 'skipped' || s.status === 'up-to-date') continue;
+    if (out.length) out.push('');
+    if (s.status === 'removed-from-config') { out.push(`${s.name}：設定檔裡已經沒有它 —— 它裝的 ${own(s.removed).length} 個檔備份後刪除`); continue; }
+    if (s.status !== 'changes') { out.push(`${s.name}：這次不動（${s.status}${s.reason ? `：${s.reason}` : ''}）`); continue; }
+    out.push(`${s.name}：${s.from ?? '（還沒裝）'} → ${s.to}`);
+    if (own(s.added).length) out.push(`  新增：${list(own(s.added))}`);
+    if (own(s.updated).length) out.push(`  更新：${list(own(s.updated))}`);
+    if (own(s.modified).length) out.push(`  你改過的（先備份再覆蓋）：${list(own(s.modified))}`);
+    if (own(s.removed).length) out.push(`  來源拿掉的（備份後刪除）：${list(own(s.removed))}`);
+    for (const c of s.conflicts) out.push(`  不裝 ${c.skill}：${conflictText[c.reason] ?? c.reason}${c.with ? `（${c.with}）` : ''}`);
+  }
+  return out;
 }
 
 // ---- Agent 調校 ----

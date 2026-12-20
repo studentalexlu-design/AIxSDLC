@@ -32,6 +32,15 @@ Describe-Suite 'pack / 出貨前擋下靜默的失效' {
         } finally { Remove-Item $PackRoot -Recurse -Force -ErrorAction SilentlyContinue }
     }
 
+    It-Should '不是 git repo → 不出貨（退役清單從 git 歷史算，缺了它 update 會退回舊的刪法）' {
+        try {
+            $r = Invoke-PackWithSource 'https://github.com/acme/codex-sdlc'
+            Assert-Equal 2 $r.exit
+            Assert-Match '不是 git repo' $r.stderr
+            Assert-True ($r.stderr -notmatch 'agent-lint') '應該在 agent-lint 之前就擋下'
+        } finally { Remove-Item $PackRoot -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
     It-Should '認得的寫法（gitea:、gitlab.com、github.com）→ 這一關放行（對照組）' {
         try {
             foreach ($ok in @('gitea:https://git.acme.local/team/codex-sdlc', 'https://gitlab.com/acme/tools/codex-sdlc', 'https://github.com/acme/codex-sdlc')) {
@@ -107,6 +116,14 @@ Describe-Suite 'pack / 兩份 zip：只有 Codex 的照原本的方式，含 Cla
         foreach ($d in '.codex', '.agents', 'guidelines') { Copy-Item (Join-Path (Get-Location) $d) (Join-Path $root $d) -Recurse -Force }
         Copy-Item (Join-Path (Get-Location) 'AGENTS.md') $root
         Remove-Item (Join-Path $root '.codex/scripts/tests') -Recurse -Force -ErrorAction SilentlyContinue
+        # 退役清單從 git 歷史算：第一個 commit 多一個 skill，第二個 commit 把它拿掉。
+        $g = @('-C', $root, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false')
+        New-Item -ItemType Directory -Path (Join-Path $root '.agents/skills/old-skill') -Force | Out-Null
+        [IO.File]::WriteAllText((Join-Path $root '.agents/skills/old-skill/SKILL.md'), "# old`n")
+        & git init -q $root
+        & git @g add -A; & git @g commit -qm v1
+        Remove-Item (Join-Path $root '.agents/skills/old-skill') -Recurse -Force
+        & git @g add -A; & git @g commit -qm v2
         Add-Type -AssemblyName System.IO.Compression.FileSystem
         try {
             $r = Invoke-Script '.codex/scripts/pack.ps1' -Params @{ Root = $root; OutDir = (Join-Path $PackRoot 'dist'); SkipTests = $true; Json = $true }
@@ -124,6 +141,9 @@ Describe-Suite 'pack / 兩份 zip：只有 Codex 的照原本的方式，含 Cla
                 $m = (Read-ZipEntry $z '.codex/bdd-workflow/manifest.json') | ConvertFrom-Json
                 Assert-Equal 0 @($m.files.PSObject.Properties.Name | Where-Object { $_ -like '.claude/*' }).Count 'manifest 列了 .claude/ 的檔'
                 Assert-Equal $j.file_count $m.file_count
+                Assert-True (@($m.retired) -contains '.agents/skills/old-skill/SKILL.md') '拿掉的 skill 沒有列進退役清單 —— 已安裝的專案刪不掉它'
+                Assert-True (@($m.retired) -notcontains '.codex/agents/implementer.toml') '這一版還在的檔被列成退役'
+                Assert-Equal 0 @($m.retired | Where-Object { $_ -like '.claude/*' }).Count '只有 Codex 的那一份退役清單列了 .claude/ 的檔'
             } finally { $z.Dispose() }
 
             $z = [IO.Compression.ZipFile]::OpenRead($j.claude_zip)
@@ -136,6 +156,10 @@ Describe-Suite 'pack / 兩份 zip：只有 Codex 的照原本的方式，含 Cla
                 $claudeInManifest = @($m.files.PSObject.Properties.Name | Where-Object { $_ -like '.claude/*' })
                 Assert-True ($claudeInManifest -contains '.claude/agents/implementer.md') 'manifest 沒列產生的子代理 —— 升級分不出它是不是這套的'
                 Assert-Equal ($j.file_count + $claudeInManifest.Count) $j.claude_file_count
+                foreach ($want in '.agents/skills/old-skill/SKILL.md', '.claude/skills/old-skill/SKILL.md') {
+                    Assert-True (@($m.retired) -contains $want) "-claude.zip 的退役清單沒有 $want（產生的檔要照規則從歷史推回去）"
+                }
+                Assert-True (@($m.retired) -notcontains '.claude/agents/implementer.md') '這一版還在的子代理被列成退役'
                 $toml = Read-ZipEntry $z '.codex/agents/implementer.toml'
                 $body = [regex]::Match($toml, "(?ms)^developer_instructions\s*=\s*'''\r?\n(.*?)'''").Groups[1].Value
                 Assert-True ((Read-ZipEntry $z '.claude/agents/implementer.md').EndsWith($body)) '產生的子代理本文跟 toml 不一樣'

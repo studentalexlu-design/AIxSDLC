@@ -1,4 +1,4 @@
-# SDLC Workflow Instructions (v5.5.0)
+# SDLC Workflow Instructions (v5.6.0)
 
 **這份檔案就是 orchestrator 的指令本體。** 直接在跟人講話的這個對話就是 SDLC orchestrator 本人 —— **`bdd-orchestrator` 這個 agent 不存在，也不要替它建 agent 定義檔**（被 spawn 的不能再 spawn）。
 

@@ -199,6 +199,7 @@ class Cockpit {
         reg('codexSdlc.tune', () => this.withRoot((r) => this.tuneCommand(r)));
         reg('codexSdlc.whatsnew', () => this.withRoot((r) => this.whatsNewCommand(r)));
         reg('codexSdlc.checkUpdate', () => this.withRoot((r) => this.checkUpdateCommand(r)));
+        reg('codexSdlc.updateSkills', () => this.withRoot((r) => this.updateSkillsCommand(r)));
         reg('codexSdlc.showOutput', () => this.output.show());
         // 設定面板
         reg('codexSdlc.openSettings', () => vscode.commands.executeCommand(`${SETTINGS_VIEW}.focus`));
@@ -273,7 +274,7 @@ class Cockpit {
                     this.schedule(s, 0);
         }));
         // 工作流的檔一變就重新健檢：改了設定、apply 寫了 toml、升級換了版本檔、check-update 寫了快取、hooks.json 被改、規範檔或開關變了。
-        const watcher = vscode.workspace.createFileSystemWatcher('**/{sdlc.config.json,.codex/agents/*.toml,.codex/hooks.json,.codex/bdd-workflow/bdd-workflow-version.json,bdd-docs/.sdlc/update-cache.json,guidelines/*,guidelines/.gate-disabled,AGENTS.md.new}');
+        const watcher = vscode.workspace.createFileSystemWatcher('**/{sdlc.config.json,.codex/agents/*.toml,.codex/hooks.json,.codex/bdd-workflow/bdd-workflow-version.json,bdd-docs/.sdlc/update-cache.json,bdd-docs/.sdlc/skill-sources/*.json,guidelines/*,guidelines/.gate-disabled,AGENTS.md.new}');
         const onFile = (uri) => {
             const p = uri.fsPath.replace(/\\/g, '/');
             if (p.endsWith(VERSION_REL))
@@ -708,7 +709,87 @@ class Cockpit {
         catch (e) {
             this.log(`✖ check-update 的輸出讀不懂：${e.message}`);
         }
+        // 團隊 skill 跟著查（頻率一樣照 update.check；沒設來源時不連網）。結果寫進 skill-sources/*.check.json，watcher 會觸發重新健檢。
+        if (this.supportsSkills(root)) {
+            const s = await this.runSdlc(root, 'skills', ['check', '-IfDue']);
+            try {
+                if (s.ok)
+                    this.log(`背景檢查團隊 skill：${(0, contract_1.parseSkillsCheck)(s.env).status}`);
+            }
+            catch (e) {
+                this.log(`✖ skills check 的輸出讀不懂：${e.message}`);
+            }
+        }
         // 快取檔若有變，watcher 會觸發重新健檢；這裡不跳通知 —— 更新提示不得變成一個要處理的待辦。
+    }
+    supportsSkills(root) {
+        const v = this.workflowVersion(root);
+        return !!v && (0, contract_1.compareVersions)(v, contract_1.MIN_SKILLS_VERSION) >= 0;
+    }
+    // ---- 團隊共用的 skill（5.6.0）----
+    // 更新 = skills update -Preview 把計畫攤開 → 同意才 -Yes（同工作流升級）。跑的是**專案自己的** sdlc.ps1：skill 跟著專案走，不跟發佈物。
+    async updateSkillsCommand(root) {
+        if (!this.supportsSkills(root)) {
+            void vscode.window.showWarningMessage(`團隊 skill 要工作流 ${contract_1.MIN_SKILLS_VERSION} 以上（這個專案是 ${this.workflowVersion(root) ?? '未知版本'}）—— 先升級工作流。`);
+            return;
+        }
+        const plan = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: '團隊 skill：檢查新版…' }, () => this.runSkillsUpdate(root, ['-Preview'], '團隊 skill —— 計畫'));
+        if (!plan)
+            return;
+        if (plan.result === 'up-to-date') {
+            const skipped = plan.sources.filter((s) => !['up-to-date', 'skipped'].includes(s.status));
+            void vscode.window.showInformationMessage(skipped.length
+                ? `團隊 skill 沒有要動的檔 —— 但 ${skipped.map((s) => `${s.name}（${s.status}）`).join('、')} 這次拿不到或不能裝，原因在輸出面板。`
+                : '團隊 skill 已是最新，一個檔都不用動。', ...(skipped.length ? ['顯示輸出'] : [])).then((c) => { if (c)
+                this.output.show(); });
+            await this.refresh(root);
+            return;
+        }
+        if (plan.result !== 'preview')
+            return; // not-installed／unknown-source：原因已經寫進輸出面板
+        const detail = (0, tree_1.describeSkillPlan)(plan.sources).join('\n');
+        const changed = plan.sources.flatMap((s) => [...s.updated, ...s.modified, ...s.added].filter((rel) => !rel.startsWith('.claude/')).map((rel) => ({ s, rel })));
+        const ok = await vscode.window.showInformationMessage('更新團隊 skill？', { modal: true, detail }, '更新', ...(changed.length ? ['看差異'] : []));
+        if (ok === '看差異') {
+            await this.showSkillDiffs(root, changed);
+            const again = await vscode.window.showInformationMessage('看完差異後，要更新團隊 skill 嗎？（會照剛才列出的計畫寫）', '更新');
+            if (again !== '更新')
+                return;
+        }
+        else if (ok !== '更新')
+            return;
+        const done = await this.runSkillsUpdate(root, ['-Yes'], '團隊 skill —— 更新');
+        if (done?.result === 'applied') {
+            void vscode.window.showInformationMessage(`團隊 skill 已更新${done.backup ? `（改過的與拿掉的檔備份在 ${done.backup}）` : ''}。新開的對話才會讀到；記得 commit。`);
+        }
+        await this.refresh(root);
+    }
+    async runSkillsUpdate(root, params, title) {
+        const env = this.report(await this.runSdlc(root, 'skills', ['update', ...params], 300_000), title);
+        if (!env)
+            return undefined;
+        try {
+            return (0, contract_1.parseSkillsUpdate)(env);
+        }
+        catch (e) {
+            void vscode.window.showErrorMessage(`skills update 的輸出讀不懂：${e.message}`);
+            return undefined;
+        }
+    }
+    // 左邊是專案裡現在的檔，右邊是驗過的新版（下載快取裡的那一包）。新增的沒有左邊 —— 直接開新版。一次最多開 10 個。
+    async showSkillDiffs(root, changed) {
+        for (const { s, rel } of changed.slice(0, 10)) {
+            if (!s.pack)
+                continue;
+            const right = vscode.Uri.file(path.join(s.pack, 'skills', rel.replace(/^\.agents\/skills\//, '')));
+            const left = path.join(root, rel);
+            if (fs.existsSync(left))
+                await vscode.commands.executeCommand('vscode.diff', vscode.Uri.file(left), right, `${rel}（現在 ↔ ${s.name} ${s.to}）`, { preview: false });
+            else
+                await vscode.window.showTextDocument(right, { preview: false });
+        }
+        if (changed.length > 10)
+            void vscode.window.showInformationMessage(`只開了前 10 個；全部共 ${changed.length} 個檔，清單在輸出面板。`);
     }
     // ---- 設定面板 ----
     canEdit(root) {
@@ -1477,6 +1558,7 @@ class Cockpit {
                 '',
                 ...(plan.modified.length ? [`你改過的檔（先備份再覆蓋）：${list(plan.modified)}`] : []),
                 ...(plan.removed.length ? [`這一版刪掉的檔（備份後刪除）：${list(plan.removed)}`] : []),
+                ...(plan.kept.length ? [`你自己的檔（舊版誤記成工具檔，這次不動、也不再記）：${list(plan.kept)}`] : []),
                 ...(plan.added.length ? [`新增 ${plan.added.length} 個檔`] : []),
                 ...(plan.hooksChanged ? [canTrust ? 'hooks.json 會換 —— 升級完會替你在 Codex 重新信任（只信任這套工作流自己的那幾條）。' : 'hooks.json 會換 —— 升級後要在 Codex 裡重新信任，強制層才會跑。'] : []),
             ] : ['', `這份發佈物（${f.version}）的 sdlc.ps1 列不出升級計畫 —— 改過的檔一樣會先備份再覆蓋，清單在升級後的輸出面板。`]),
@@ -1745,6 +1827,22 @@ class Cockpit {
             else if (c === '看變更說明')
                 void this.whatsNewCommand(root);
         });
+        // 團隊 skill 也一起查（使用者按的是「立即檢查」，不看頻率）。只在有新版時多講一句。
+        if (this.supportsSkills(root)) {
+            const s = await this.runSdlc(root, 'skills', ['check']);
+            let newer = [];
+            try {
+                if (s.ok)
+                    newer = (0, contract_1.parseSkillsCheck)(s.env).sources.filter((x) => x.status === 'newer').map((x) => `${x.name} ${x.latest}`);
+            }
+            catch (e) {
+                this.log(`✖ skills check 的輸出讀不懂：${e.message}`);
+            }
+            if (newer.length) {
+                void vscode.window.showInformationMessage(`團隊 skill 有新版：${newer.join('、')}。`, '更新團隊 skill').then((c) => { if (c)
+                    void this.updateSkillsCommand(root); });
+            }
+        }
         await this.refresh(root);
     }
 }

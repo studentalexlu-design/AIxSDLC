@@ -19,6 +19,9 @@ export const MIN_SETTINGS_VERSION = '4.9.0';
 // sdlc.ps1 從這一版起有 trust-hooks 與 install／update 的 -TrustHooks。extension 跑的是**發佈物**的 sdlc.ps1，
 // 更舊的不認得這個參數 —— 帶了整個 install／update 就失敗。所以帶之前先比版本。
 export const MIN_TRUST_VERSION = '4.28.0';
+// 團隊共用的 skill（sdlc.ps1 skills check／update、doctor 的 skills 一節）從這一版開始。跑的是**專案自己的** sdlc.ps1，
+// 更舊的不認得 skills 這個指令（ValidateSet 直接報錯）—— 叫之前先比版本。
+export const MIN_SKILLS_VERSION = '5.6.0';
 
 export function compareVersions(a: string, b: string): number {
   const pa = a.split('.').map((x) => parseInt(x, 10) || 0);
@@ -195,6 +198,8 @@ export interface DoctorData {
   // 4.18.0 與更舊的 doctor 沒有這一段，讀成 undefined（不報）。
   heartbeat?: Heartbeat;
   update: { cached: boolean; stale: boolean; newer: boolean; latest: string | null; seen: boolean; checkedAt: string | null; check: string };
+  // 5.6.0 起：每個 skill 來源的狀態（只讀快取）。更舊的 doctor 沒有這一段，讀成空的。
+  skills: SkillSourceStatus[];
   editor: { installed: InstalledEditor[] };
   // 加入環境檢查之前的 doctor（4.10.0 與更舊）沒有這一段，讀成空的（同 rule_problems 的做法）。
   environment: EnvironmentItem[];
@@ -302,6 +307,7 @@ export function parseDoctor(env: Envelope): DoctorData {
       checkedAt: optStr(update, 'checkedAt', `${at}.update`),
       check: str(update, 'check', `${at}.update`),
     },
+    skills: 'skills' in d && isObj(d.skills) ? arr(d.skills, 'sources', `${at}.skills`).map((x, i) => parseSkillSourceStatus(x, `${at}.skills.sources[${i}]`)) : [],
     editor: {
       installed: arr(editor, 'installed', `${at}.editor`).map((x, i) => {
         const xat = `${at}.editor.installed[${i}]`;
@@ -312,6 +318,78 @@ export function parseDoctor(env: Envelope): DoctorData {
     environment: 'environment' in d ? arr(d, 'environment', at).map((x, i) => parseEnvironmentItem(x, `${at}.environment[${i}]`)) : [],
     models: 'models' in d && d.models !== null ? parseModels(d, at) : undefined,
     problems: num(d, 'problems', at),
+  };
+}
+
+// ---- 團隊共用的 skill（5.6.0）----
+
+// error：設定不對（bad-name｜duplicate-name｜unsupported-source），或 removed-from-config（設定檔拿掉了、裝的檔還在）。
+export interface SkillSourceStatus { name: string; installed: string | null; latest: string | null; newer: boolean; checkedAt: string | null; error: string | null }
+function parseSkillSourceStatus(v: unknown, at: string): SkillSourceStatus {
+  const o = need<Json>(isObj(v), at, 'object', v);
+  return {
+    name: str(o, 'name', at),
+    installed: optStr(o, 'installed', at),
+    latest: optStr(o, 'latest', at),
+    newer: bool(o, 'newer', at),
+    checkedAt: optStr(o, 'checkedAt', at),
+    error: optStr(o, 'error', at),
+  };
+}
+
+// skills check：status 是 checked｜disabled｜no-sources｜not-installed；每個來源的 status 是 newer｜up-to-date｜unreachable｜not-due｜disabled｜（設定錯誤碼）。
+export interface SkillsCheckData { status: string; sources: { name: string; installed: string | null; latest: string | null; newer: boolean; status: string | null }[] }
+export function parseSkillsCheck(env: Envelope): SkillsCheckData {
+  const d = env.data;
+  const at = '$.data';
+  return {
+    status: 'status' in d ? str(d, 'status', at) : '',
+    sources: ('sources' in d ? arr(d, 'sources', at) : []).map((x, i) => {
+      const sat = `${at}.sources[${i}]`;
+      const o = need<Json>(isObj(x), sat, 'object', x);
+      return { name: str(o, 'name', sat), installed: optStr(o, 'installed', sat), latest: optStr(o, 'latest', sat), newer: bool(o, 'newer', sat), status: optStr(o, 'status', sat) };
+    }),
+  };
+}
+
+export interface SkillConflict { skill: string; reason: string; with: string | null }   // reason：builtin｜other-source｜unmanaged
+export interface SkillSourcePlan {
+  name: string;
+  source: string;
+  from: string | null;
+  to: string | null;
+  // changes｜up-to-date｜removed-from-config｜skipped｜invalid｜unreachable｜invalid-pack｜needs-newer-workflow
+  status: string;
+  reason: string | null;
+  pack: string | null;            // 驗過的新版放在哪（skills/<名稱>/…）—— 差異比對的右邊
+  added: string[];
+  updated: string[];
+  modified: string[];             // 本地改過：先備份再覆蓋
+  removed: string[];
+  conflicts: SkillConflict[];
+}
+// result：preview｜applied｜up-to-date｜cancelled｜not-installed｜unknown-source
+export interface SkillsUpdateData { result: string; sources: SkillSourcePlan[]; backup: string | null }
+export function parseSkillsUpdate(env: Envelope): SkillsUpdateData {
+  const d = env.data;
+  const at = '$.data';
+  return {
+    result: 'result' in d ? str(d, 'result', at) : '',
+    backup: 'backup' in d ? optStr(d, 'backup', at) : null,
+    sources: ('sources' in d ? arr(d, 'sources', at) : []).map((x, i) => {
+      const sat = `${at}.sources[${i}]`;
+      const o = need<Json>(isObj(x), sat, 'object', x);
+      return {
+        name: str(o, 'name', sat), source: str(o, 'source', sat), from: optStr(o, 'from', sat), to: optStr(o, 'to', sat),
+        status: str(o, 'status', sat), reason: optStr(o, 'reason', sat), pack: optStr(o, 'pack', sat),
+        added: strArr(o, 'added', sat), updated: strArr(o, 'updated', sat), modified: strArr(o, 'modified', sat), removed: strArr(o, 'removed', sat),
+        conflicts: arr(o, 'conflicts', sat).map((c, j) => {
+          const cat = `${sat}.conflicts[${j}]`;
+          const co = need<Json>(isObj(c), cat, 'object', c);
+          return { skill: str(co, 'skill', cat), reason: str(co, 'reason', cat), with: optStr(co, 'with', cat) };
+        }),
+      };
+    }),
   };
 }
 
@@ -432,6 +510,7 @@ export interface UpdateData {
   modified: string[];
   added: string[];
   removed: string[];
+  kept: string[];                 // 5.5.1 起：基準線上有、卻沒有任何一版出貨過的（使用者自己的）—— 不刪；更舊的不給 → []
   backup: string | null;
   hooksChanged: boolean;          // -Preview 才有：hooks.json 會換 = 升級後要到 Codex 重新信任
   // 這一版附的 vsix：-Preview 在 data.vsix，真的升級完在 data.editor.vsix
@@ -441,7 +520,7 @@ export interface UpdateData {
 
 const EMPTY_UPDATE: UpdateData = {
   error: null, result: '', from: null, to: null, breaking: false, downgrade: false,
-  modified: [], added: [], removed: [], backup: null, hooksChanged: false, vsix: null, trust: null,
+  modified: [], added: [], removed: [], kept: [], backup: null, hooksChanged: false, vsix: null, trust: null,
 };
 
 export function parseUpdate(env: Envelope): UpdateData {
@@ -459,6 +538,7 @@ export function parseUpdate(env: Envelope): UpdateData {
     modified: strArr(d, 'modified', at),
     added: 'added' in d ? strArr(d, 'added', at) : [],
     removed: 'removed' in d ? strArr(d, 'removed', at) : [],
+    kept: 'kept' in d ? strArr(d, 'kept', at) : [],
     backup: 'backup' in d ? optStr(d, 'backup', at) : null,
     hooksChanged: 'hooksChanged' in d ? bool(d, 'hooksChanged', at) : false,
     vsix: 'vsix' in d ? optStr(d, 'vsix', at) : editor && 'vsix' in editor ? optStr(editor, 'vsix', `${at}.editor`) : null,

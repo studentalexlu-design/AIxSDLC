@@ -706,6 +706,11 @@ if ($cs) {
     if ($null -ne $relPattern -and $srcPattern -cne ('^$|' + $relPattern)) {
         Add-V 'schema-drift' "update.source：schema 的 pattern 是 $srcPattern，應該是 ^`$| 加上 sdlc.ps1 的 `$ReleaseSourcePattern（$relPattern）" $schemaFix
     }
+    # skill 來源（5.6.0）用同一條，但不准空字串（空的來源沒有意義）。
+    $skillSrc = $cs.properties.skills.properties.sources.items.properties.source
+    if ($null -ne $relPattern -and $skillSrc -and [string]$skillSrc.pattern -cne $relPattern) {
+        Add-V 'schema-drift' "skills.sources[].source：schema 的 pattern 是 $($skillSrc.pattern)，應該跟 sdlc.ps1 的 `$ReleaseSourcePattern 一樣（$relPattern）" $schemaFix
+    }
 }
 
 if (Test-Path $RulesSchema) {

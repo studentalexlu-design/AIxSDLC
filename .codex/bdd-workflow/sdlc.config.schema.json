@@ -50,6 +50,37 @@
       },
       "additionalProperties": false
     },
+    "skills": {
+      "type": "object",
+      "description": "團隊共用的 skill 從哪裡來（5.6.0）。改了之後跑 pwsh .codex/scripts/sdlc.ps1 skills update（VS Code：側欄的「團隊 skill」）—— 先列出會動哪些檔，同意了才寫。檢查頻率跟 update.check 走。",
+      "properties": {
+        "sources": {
+          "type": "array",
+          "title": "skill 來源",
+          "description": "每一筆是一個 skill 包的發佈頁（由 sdlc.ps1 skills pack 打包、附在 release 上）。skill 裝到 .agents/skills/<名稱>/；從這裡拿掉一筆，下一次 skills update 會把它裝的 skill 備份後刪除。",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string",
+                "description": "這個來源在專案裡的名稱（它的基準線以這個名稱存在 bdd-docs/.sdlc/skill-sources/）。只能是小寫英數與 -。",
+                "pattern": "^[a-z0-9][a-z0-9-]{0,63}$",
+                "patternErrorMessage": "只能是小寫英數與 -，例如 acme-team。"
+              },
+              "source": {
+                "type": "string",
+                "description": "skill 包的 repo 網址，寫法跟 update.source 一樣：github.com、gitlab.com 直接寫；自架的在前面標明 gitea:、gitlab:、github:。私有 repo 的 token 放環境變數 CODEX_SDLC_TOKEN_<主機名稱大寫、非英數換成 _>。",
+                "pattern": "^(?:https?://(?:www\\.)?github\\.com/[^/\\s]+/[^/\\s]+?|https?://gitlab\\.com/[^/\\s]+(?:/[^/\\s]+)+?|(?:github|gitlab|gitea):https?://[^/\\s]+(?:/[^/\\s]+){2,}?)(?:\\.git)?/?$",
+                "patternErrorMessage": "要是 github.com／gitlab.com 的 repo 網址，或在自架的網址前面標明 gitea:、gitlab:、github:（例如 gitea:https://git.example.com/team/sdlc-skills）。"
+              }
+            },
+            "required": ["name", "source"],
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
     "review": {
       "type": "object",
       "description": "⑤ 審核。handoff-lint 每次委派時現讀，不必 apply。",

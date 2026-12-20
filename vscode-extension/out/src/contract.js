@@ -8,10 +8,12 @@
 // PowerShell 那一側的同一份合約由 test-sdlc.ps1 的「-Json 是結構化合約」守住；
 // 這一側由 test/integration.test.ts 拿**真的** sdlc.ps1 輸出來驗。欄位改名，兩邊都會紅。
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.TRUST_OK = exports.ContractError = exports.MIN_TRUST_VERSION = exports.MIN_SETTINGS_VERSION = exports.MIN_WORKFLOW_VERSION = exports.SUPPORTED_SCHEMA = void 0;
+exports.TRUST_OK = exports.ContractError = exports.MIN_SKILLS_VERSION = exports.MIN_TRUST_VERSION = exports.MIN_SETTINGS_VERSION = exports.MIN_WORKFLOW_VERSION = exports.SUPPORTED_SCHEMA = void 0;
 exports.compareVersions = compareVersions;
 exports.parseEnvelope = parseEnvelope;
 exports.parseDoctor = parseDoctor;
+exports.parseSkillsCheck = parseSkillsCheck;
+exports.parseSkillsUpdate = parseSkillsUpdate;
 exports.parseApply = parseApply;
 exports.parseCheckUpdate = parseCheckUpdate;
 exports.parseFetch = parseFetch;
@@ -34,6 +36,9 @@ exports.MIN_SETTINGS_VERSION = '4.9.0';
 // sdlc.ps1 從這一版起有 trust-hooks 與 install／update 的 -TrustHooks。extension 跑的是**發佈物**的 sdlc.ps1，
 // 更舊的不認得這個參數 —— 帶了整個 install／update 就失敗。所以帶之前先比版本。
 exports.MIN_TRUST_VERSION = '4.28.0';
+// 團隊共用的 skill（sdlc.ps1 skills check／update、doctor 的 skills 一節）從這一版開始。跑的是**專案自己的** sdlc.ps1，
+// 更舊的不認得 skills 這個指令（ValidateSet 直接報錯）—— 叫之前先比版本。
+exports.MIN_SKILLS_VERSION = '5.6.0';
 function compareVersions(a, b) {
     const pa = a.split('.').map((x) => parseInt(x, 10) || 0);
     const pb = b.split('.').map((x) => parseInt(x, 10) || 0);
@@ -230,6 +235,7 @@ function parseDoctor(env) {
             checkedAt: optStr(update, 'checkedAt', `${at}.update`),
             check: str(update, 'check', `${at}.update`),
         },
+        skills: 'skills' in d && isObj(d.skills) ? arr(d.skills, 'sources', `${at}.skills`).map((x, i) => parseSkillSourceStatus(x, `${at}.skills.sources[${i}]`)) : [],
         editor: {
             installed: arr(editor, 'installed', `${at}.editor`).map((x, i) => {
                 const xat = `${at}.editor.installed[${i}]`;
@@ -240,6 +246,51 @@ function parseDoctor(env) {
         environment: 'environment' in d ? arr(d, 'environment', at).map((x, i) => parseEnvironmentItem(x, `${at}.environment[${i}]`)) : [],
         models: 'models' in d && d.models !== null ? parseModels(d, at) : undefined,
         problems: num(d, 'problems', at),
+    };
+}
+function parseSkillSourceStatus(v, at) {
+    const o = need(isObj(v), at, 'object', v);
+    return {
+        name: str(o, 'name', at),
+        installed: optStr(o, 'installed', at),
+        latest: optStr(o, 'latest', at),
+        newer: bool(o, 'newer', at),
+        checkedAt: optStr(o, 'checkedAt', at),
+        error: optStr(o, 'error', at),
+    };
+}
+function parseSkillsCheck(env) {
+    const d = env.data;
+    const at = '$.data';
+    return {
+        status: 'status' in d ? str(d, 'status', at) : '',
+        sources: ('sources' in d ? arr(d, 'sources', at) : []).map((x, i) => {
+            const sat = `${at}.sources[${i}]`;
+            const o = need(isObj(x), sat, 'object', x);
+            return { name: str(o, 'name', sat), installed: optStr(o, 'installed', sat), latest: optStr(o, 'latest', sat), newer: bool(o, 'newer', sat), status: optStr(o, 'status', sat) };
+        }),
+    };
+}
+function parseSkillsUpdate(env) {
+    const d = env.data;
+    const at = '$.data';
+    return {
+        result: 'result' in d ? str(d, 'result', at) : '',
+        backup: 'backup' in d ? optStr(d, 'backup', at) : null,
+        sources: ('sources' in d ? arr(d, 'sources', at) : []).map((x, i) => {
+            const sat = `${at}.sources[${i}]`;
+            const o = need(isObj(x), sat, 'object', x);
+            return {
+                name: str(o, 'name', sat), source: str(o, 'source', sat), from: optStr(o, 'from', sat), to: optStr(o, 'to', sat),
+                status: str(o, 'status', sat), reason: optStr(o, 'reason', sat), pack: optStr(o, 'pack', sat),
+                added: strArr(o, 'added', sat), updated: strArr(o, 'updated', sat), modified: strArr(o, 'modified', sat), removed: strArr(o, 'removed', sat),
+                conflicts: arr(o, 'conflicts', sat).map((c, j) => {
+                    const cat = `${sat}.conflicts[${j}]`;
+                    const co = need(isObj(c), cat, 'object', c);
+                    return { skill: str(co, 'skill', cat), reason: str(co, 'reason', cat), with: optStr(co, 'with', cat) };
+                }),
+            };
+        }),
     };
 }
 function parseApply(env) {
@@ -309,7 +360,7 @@ function parseInstall(env) {
 }
 const EMPTY_UPDATE = {
     error: null, result: '', from: null, to: null, breaking: false, downgrade: false,
-    modified: [], added: [], removed: [], backup: null, hooksChanged: false, vsix: null, trust: null,
+    modified: [], added: [], removed: [], kept: [], backup: null, hooksChanged: false, vsix: null, trust: null,
 };
 function parseUpdate(env) {
     const d = env.data;
@@ -327,6 +378,7 @@ function parseUpdate(env) {
         modified: strArr(d, 'modified', at),
         added: 'added' in d ? strArr(d, 'added', at) : [],
         removed: 'removed' in d ? strArr(d, 'removed', at) : [],
+        kept: 'kept' in d ? strArr(d, 'kept', at) : [],
         backup: 'backup' in d ? optStr(d, 'backup', at) : null,
         hooksChanged: 'hooksChanged' in d ? bool(d, 'hooksChanged', at) : false,
         vsix: 'vsix' in d ? optStr(d, 'vsix', at) : editor && 'vsix' in editor ? optStr(editor, 'vsix', `${at}.editor`) : null,

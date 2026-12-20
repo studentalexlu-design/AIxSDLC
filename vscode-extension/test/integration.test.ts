@@ -11,13 +11,13 @@ import { configLenses } from '../src/codelens';
 import { readConfig } from '../src/config';
 import {
   parseApply, parseCheckUpdate, parseDlpGate, parseDoctor, parseEnvelope, parseFetch, parseGuidelineGate, parseInstall, parseRulesValidation,
-  parseSet, parseTune, parseUpdate, parseWhatsNew, type Envelope,
+  parseSet, parseSkillsCheck, parseSkillsUpdate, parseTune, parseUpdate, parseWhatsNew, type Envelope,
 } from '../src/contract';
 import { dlpOutcome, guidelineOutcome, rulesOutcome } from '../src/diagnostics';
 import { encodedCommandArgs, fileArgs, gateInvocation, resolvePwsh, runPwsh } from '../src/pwsh';
 import { readSettingsSchema } from '../src/schema';
 import { statusFromDoctor } from '../src/status';
-import { buildSettingsTree, flatten, type TreeInput } from '../src/tree';
+import { buildSettingsTree, flatten, skillsStatusNode, type TreeInput } from '../src/tree';
 
 const repo = path.resolve(__dirname, '..', '..', '..');
 const pw = resolvePwsh({ env: process.env, platform: process.platform, exists: (p) => { try { return fs.statSync(p).isFile(); } catch { return false; } } });
@@ -188,6 +188,34 @@ test('tune／whatsnew／check-update 的真實輸出讀得懂；update.check = n
   fs.writeFileSync(cfg, JSON.stringify(json, null, 2));
   const c = parseCheckUpdate(await sdlc('check-update', ['-IfDue']));
   assert.equal(c.status, 'disabled');
+});
+
+// 團隊 skill（5.6.0）：兩個語言之間的合約。來源指到一個連不到的位址 —— 不連真的伺服器，也能讓 doctor、check、update -Preview
+// 三個真實輸出各走一次 extension 的解析（有檔要動的那種形狀由 test-sdlc.ps1 的假發佈頁驗）。
+test('團隊 skill：doctor／skills check／skills update -Preview 的真實輸出讀得懂', async () => {
+  const cfg = path.join(project, 'sdlc.config.json');
+  const before = fs.readFileSync(cfg, 'utf8');
+  try {
+    const json = JSON.parse(before);
+    json.update.check = 'daily';
+    json.skills = { sources: [{ name: 'team', source: 'gitea:http://127.0.0.1:9/team/skills' }] };
+    fs.writeFileSync(cfg, JSON.stringify(json, null, 2));
+
+    const d = parseDoctor(await sdlc('doctor'));
+    assert.deepEqual(d.skills.map((s) => [s.name, s.installed, s.error]), [['team', null, null]]);
+    assert.match(skillsStatusNode({ doctor: d, rootPath: project })!.label, /team 還沒裝/);
+
+    const c = parseSkillsCheck(await sdlc('skills', ['check']));
+    assert.equal(c.status, 'checked');
+    assert.equal(c.sources[0].status, 'unreachable');
+
+    const u = parseSkillsUpdate(await sdlc('skills', ['update', '-Preview']));
+    assert.equal(u.sources[0].status, 'unreachable');
+    assert.deepEqual(u.sources[0].added, []);
+    assert.ok(!fs.existsSync(path.join(project, 'bdd-docs/.sdlc/skill-sources/team.json')), '連不到來源卻寫了狀態檔');
+  } finally {
+    fs.writeFileSync(cfg, before);
+  }
 });
 
 test('修正輪上限：面板寫進去的值（經 set），doctor 與 handoff-lint 都照它算', async () => {

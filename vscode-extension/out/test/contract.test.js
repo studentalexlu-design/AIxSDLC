@@ -290,6 +290,11 @@ const trustData = (over = {}) => ({
     }), 'update'));
     strict_1.default.equal(applied.vsix, 'C:/x/codex-sdlc-4.16.0.vsix');
     strict_1.default.equal(applied.downgrade, false, '4.16.0 以前的發佈物不給 downgrade —— 不能讀成 undefined');
+    strict_1.default.deepEqual(applied.kept, [], '5.5.1 以前的發佈物不給 kept —— 不能讀成 undefined');
+    const kept = (0, contract_1.parseUpdate)((0, contract_1.parseEnvelope)(envelope('update', {
+        from: '5.5.0', to: '5.5.1', modified: [], removed: [], kept: ['.agents/skills/my-skill/SKILL.md'], result: 'preview',
+    }), 'update'));
+    strict_1.default.deepEqual(kept.kept, ['.agents/skills/my-skill/SKILL.md']);
     strict_1.default.throws(() => (0, contract_1.parseUpdate)((0, contract_1.parseEnvelope)(envelope('update', { from: '1', to: '2', modified: [], downgrade: 'yes' }), 'update')), /downgrade/);
 });
 (0, node_test_1.test)('doctor：models 段有就讀（4.15.0 起），沒有就是 undefined；欄位改名 → 紅，說得出是哪一個', async () => {
@@ -301,4 +306,29 @@ const trustData = (over = {}) => ({
     strict_1.default.equal((0, contract_1.parseDoctor)((0, contract_1.parseEnvelope)(envelope('doctor', doctorFixture()), 'doctor')).models, undefined);
     const broken = { ...doctorFixture(), models: { ...modelsFixture(), session: undefined } };
     strict_1.default.throws(() => (0, contract_1.parseDoctor)((0, contract_1.parseEnvelope)(envelope('doctor', broken), 'doctor')), /\$\.data\.models\.session/);
+});
+(0, node_test_1.test)('團隊 skill（5.6.0）：doctor 的 skills 一節讀得到；更舊的 doctor 沒有 → 空的', () => {
+    const data = (0, fixtures_1.doctorFixture)();
+    data.skills = { sources: [{ name: 'acme', installed: '1.0.0', latest: '1.1.0', newer: true, checkedAt: '2026-12-20T10:00:00Z', error: null }] };
+    const d = (0, contract_1.parseDoctor)((0, contract_1.parseEnvelope)(envelope('doctor', data), 'doctor'));
+    strict_1.default.equal(d.skills[0].latest, '1.1.0');
+    strict_1.default.equal(d.skills[0].newer, true);
+    strict_1.default.deepEqual((0, contract_1.parseDoctor)((0, contract_1.parseEnvelope)(envelope('doctor', (0, fixtures_1.doctorFixture)()), 'doctor')).skills, []);
+});
+(0, node_test_1.test)('skills update：計畫的每一項都讀得到；欄位型別不對 → 紅，說得出是哪一個', () => {
+    const plan = (0, contract_1.parseSkillsUpdate)((0, contract_1.parseEnvelope)(envelope('skills', {
+        action: 'update', result: 'preview', backup: null,
+        sources: [{
+                name: 'acme', source: 'gitea:https://git.acme.local/team/skills', from: '1.0.0', to: '2.0.0', status: 'changes', reason: null,
+                pack: 'C:/cache/skill-packs/ab/2.0.0', added: [], updated: ['.agents/skills/a/SKILL.md'], modified: ['.agents/skills/b/SKILL.md'],
+                removed: ['.agents/skills/c/SKILL.md'], conflicts: [{ skill: 'safe-change', reason: 'builtin', with: null }],
+            }],
+    }), 'skills'));
+    strict_1.default.equal(plan.result, 'preview');
+    strict_1.default.deepEqual(plan.sources[0].modified, ['.agents/skills/b/SKILL.md']);
+    strict_1.default.equal(plan.sources[0].conflicts[0].reason, 'builtin');
+    strict_1.default.throws(() => (0, contract_1.parseSkillsUpdate)((0, contract_1.parseEnvelope)(envelope('skills', { result: 'preview', sources: [{ name: 'acme', source: 'x', from: null, to: null, status: 'changes', reason: null, pack: null, added: 'a', updated: [], modified: [], removed: [], conflicts: [] }] }), 'skills')), /sources\[0\]\.added/);
+    const chk = (0, contract_1.parseSkillsCheck)((0, contract_1.parseEnvelope)(envelope('skills', { action: 'check', status: 'checked', sources: [{ name: 'acme', source: 'x', installed: null, latest: '1.0.0', newer: true, status: 'newer' }] }), 'skills'));
+    strict_1.default.equal(chk.sources[0].status, 'newer');
+    strict_1.default.equal(chk.sources[0].installed, null);
 });

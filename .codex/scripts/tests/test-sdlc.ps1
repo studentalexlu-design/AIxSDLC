@@ -265,6 +265,52 @@ Describe-Suite 'sdlc / 升級' {
         } finally { Remove-Item $SdlcRoot -Recurse -Force -ErrorAction SilentlyContinue }
     }
 
+    It-Should '使用者自己加的 skill 連升兩次都還在（基準線只記發佈物的檔）' {
+        # 回歸測試：update 收尾時掃目標的 .agents/ 重建基準線，把使用者的 skill 記成工具檔 ——
+        # 第一次升級沒事，第二次就被當成「這一版刪掉的」刪掉。
+        $r1 = New-SdlcRelease 'r1-own' -Extra @('.agents/skills/safe-change/SKILL.md'); $t = New-SdlcTarget 't-own'
+        try {
+            Invoke-Sdlc install @{ Source = $r1; Target = $t } | Out-Null
+            $mine = Join-Path $t '.agents/skills/my-skill/SKILL.md'
+            New-SdlcFile $mine "---`nname: my-skill`n---`n團隊自己的"
+            $r2 = New-SdlcRelease 'r2-own' -Version '4.7.0' -Extra @('.agents/skills/safe-change/SKILL.md')
+            Invoke-Sdlc update @{ Source = $r2; Target = $t; Yes = $true } | Out-Null
+            $bl = Get-Content (Join-Path $t 'bdd-docs/.sdlc/installed-manifest.json') -Raw | ConvertFrom-Json
+            Assert-True (-not $bl.files.PSObject.Properties['.agents/skills/my-skill/SKILL.md']) '使用者的 skill 被記進基準線了'
+            Assert-True ([bool]$bl.files.PSObject.Properties['.agents/skills/safe-change/SKILL.md']) '發佈物自己的 skill 沒記進基準線'
+            $r3 = New-SdlcRelease 'r3-own' -Version '4.8.0' -Extra @('.agents/skills/safe-change/SKILL.md')
+            $j = Invoke-SdlcJson update @{ Source = $r3; Target = $t; Preview = $true }
+            Assert-True ('.agents/skills/my-skill/SKILL.md' -notin @($j.data.removed)) '使用者的 skill 被列成「這一版刪掉的檔」'
+            Invoke-Sdlc update @{ Source = $r3; Target = $t; Yes = $true } | Out-Null
+            Assert-True (Test-Path $mine) '第二次升級把使用者的 skill 刪掉了'
+        } finally { Remove-Item $SdlcRoot -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    It-Should '舊版 update 已經記進基準線的使用者檔：有退役清單就不刪（列在 kept），清單上的照刪' {
+        # 光修好基準線的寫法不夠：5.5.0 以前的 update 已經把使用者的 skill 記進去了，升上來的那一次照樣會被刪。
+        $r1 = New-SdlcRelease 'r1-kept' -Extra @('.codex/scripts/legacy.ps1'); $t = New-SdlcTarget 't-kept'
+        try {
+            Invoke-Sdlc install @{ Source = $r1; Target = $t } | Out-Null
+            $mine = '.agents/skills/my-skill/SKILL.md'
+            New-SdlcFile (Join-Path $t $mine) '# 團隊自己的'
+            $blPath = Join-Path $t 'bdd-docs/.sdlc/installed-manifest.json'
+            $bl = Get-Content $blPath -Raw | ConvertFrom-Json
+            $bl.files | Add-Member -NotePropertyName $mine -NotePropertyValue 'x'
+            New-SdlcFile $blPath ($bl | ConvertTo-Json -Depth 6)
+            $r2 = New-SdlcRelease 'r2-kept' -Version '4.7.0'
+            New-SdlcFile (Join-Path $r2 '.codex/bdd-workflow/manifest.json') '{ "files": {}, "retired": [ ".codex/scripts/legacy.ps1" ] }'
+            $j = Invoke-SdlcJson update @{ Source = $r2; Target = $t; Preview = $true }
+            Assert-True ($mine -in @($j.data.kept)) '使用者的 skill 沒有列在 kept'
+            Assert-True ($mine -notin @($j.data.removed)) '使用者的 skill 被列成「這一版刪掉的檔」'
+            Assert-True ('.codex/scripts/legacy.ps1' -in @($j.data.removed)) '退役清單上的檔沒有列成要刪'
+            Invoke-Sdlc update @{ Source = $r2; Target = $t; Yes = $true } | Out-Null
+            Assert-True (Test-Path (Join-Path $t $mine)) '使用者的 skill 被刪了'
+            Assert-True (-not (Test-Path (Join-Path $t '.codex/scripts/legacy.ps1'))) '退役的檔沒有被刪'
+            $bl = Get-Content $blPath -Raw | ConvertFrom-Json
+            Assert-True (-not $bl.files.PSObject.Properties[$mine]) '使用者的 skill 還留在基準線上 —— 換一份沒有退役清單的發佈物就會被刪'
+        } finally { Remove-Item $SdlcRoot -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
     It-Should '沒有基準線時明講分不出來，而且不假設「沒動過」' {
         $r1 = New-SdlcRelease 'r1-nb' -Extra @('.codex/scripts/x.ps1'); $t = New-SdlcTarget 't-nb'
         try {
@@ -317,7 +363,7 @@ Describe-Suite 'sdlc / 升級' {
             Assert-Equal 'preview' $j.data.result
             Assert-Shape $j.data @{
                 from = 'string?'; to = 'string'; breaking = 'bool'; downgrade = 'bool'; degraded = 'bool'
-                unchanged = 'array'; modified = 'array'; added = 'array'; removed = 'array'; notes = 'array'; result = 'string'
+                unchanged = 'array'; modified = 'array'; added = 'array'; removed = 'array'; kept = 'array'; notes = 'array'; result = 'string'
                 vsix = 'string?'; hooksChanged = 'bool'
             }
             Assert-True ('.codex/scripts/a.ps1' -in @($j.data.modified)) '改過的檔沒有列在計畫裡'
@@ -442,6 +488,24 @@ developer_instructions = '''
             Assert-True (Test-Path (Join-Path $t 'bdd-docs/.sdlc/installed-manifest.json')) '沒有建立基準線'
             $bl = Get-Content (Join-Path $t 'bdd-docs/.sdlc/installed-manifest.json') -Raw | ConvertFrom-Json
             Assert-True ([bool]$bl.adopted) '沒有記下這是接管來的'
+        } finally { Remove-Item $SdlcRoot -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    It-Should '發佈物有退役清單時，只接管這一版有的或以前出貨過的檔 —— 使用者自己的 skill 不記' {
+        $rel = New-SdlcRelease 'r-adopt-own'; $t = New-SdlcTarget 't-adopt-own'
+        try {
+            New-SdlcFile (Join-Path $rel '.codex/bdd-workflow/manifest.json') '{ "files": {}, "retired": [ ".codex/scripts/legacy.ps1" ] }'
+            Copy-Item (Join-Path $rel '.codex') $t -Recurse -Force
+            Copy-Item (Join-Path $rel 'AGENTS.md') $t -Force
+            Remove-Item (Join-Path $t '.codex/bdd-workflow/manifest.json') -Force
+            New-SdlcFile (Join-Path $t '.codex/scripts/legacy.ps1') '# 舊版留下來的'
+            New-SdlcFile (Join-Path $t '.agents/skills/my-skill/SKILL.md') '# 團隊自己的'
+            $r = Invoke-Sdlc install @{ Source = $rel; Target = $t; Adopt = $true }
+            Assert-Equal 0 $r.exit "stderr: $($r.stderr)"
+            $bl = Get-Content (Join-Path $t 'bdd-docs/.sdlc/installed-manifest.json') -Raw | ConvertFrom-Json
+            Assert-True (-not $bl.files.PSObject.Properties['.agents/skills/my-skill/SKILL.md']) '使用者的 skill 被記進基準線 —— 下一次升級會被刪'
+            Assert-True ([bool]$bl.files.PSObject.Properties['.codex/scripts/legacy.ps1']) '以前出貨過的檔沒有接管 —— 下一次升級刪不掉它'
+            Assert-True ([bool]$bl.files.PSObject.Properties['.codex/agents/sa-analyst.toml']) '這一版有的檔沒有接管'
         } finally { Remove-Item $SdlcRoot -Recurse -Force -ErrorAction SilentlyContinue }
     }
 
@@ -3319,6 +3383,288 @@ Describe-Suite 'sdlc lab / 在沙盒裡驗 Codex 這一側：有沒有叫、payl
             Assert-Equal 2 $j.exit
             Assert-Equal 'none' $j.data.lab.hooksSource
             Assert-Match 'trust-hooks' ($j.warnings -join ' ')
+        } finally { Remove-Item $SdlcRoot -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+}
+
+Describe-Suite 'sdlc / skill 來源（團隊共用的 skill）' {
+
+    # 團隊的 skill 包放在發佈頁上，專案在 sdlc.config.json 的 skills.sources 列出來源。這一組守的是：
+    #   兩個擁有者共用一份清單     → 工作流升級把團隊的 skill 當成「這一版刪掉的」刪掉（5.5.0 的 bug 換個樣子回來）
+    #   驗不過的包照樣寫進專案     → agent 讀到被動過的指令，沒有任何症狀
+    #   撞名時蓋掉別人的 skill     → 內建流程或使用者自己的 skill 被靜默換掉
+    #   使用者改過的 skill 被覆蓋  → 沒有備份就沒了
+    #
+    # 一台假的發佈站（跟「發佈來源不只 GitHub」那一組同一個做法）：照路徑表回，每個請求記一行。
+    function Start-SkillForge {
+        $forge = [pscustomobject]@{ a = $null; listener = $null; job = $null; log = $null; routes = [hashtable]::Synchronized(@{}) }
+        $l = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0); $l.Start()
+        $forge.a = "http://127.0.0.1:$(([Net.IPEndPoint]$l.LocalEndpoint).Port)"; $forge.listener = $l
+        $forge.log = Join-Path ([IO.Path]::GetTempPath()) "codex-sdlc-skillforge-$(([Net.IPEndPoint]$l.LocalEndpoint).Port).log"
+        Remove-Item $forge.log -ErrorAction SilentlyContinue
+        $forge.job = Start-ThreadJob -ArgumentList $l, $forge.a, $forge.routes, $forge.log -ScriptBlock {
+            param($listener, $origin, $routes, $log)
+            while ($true) {
+                try { $c = $listener.AcceptTcpClient() } catch { break }
+                try {
+                    $s = $c.GetStream(); $rd = [IO.StreamReader]::new($s, [Text.Encoding]::ASCII)
+                    $url = $origin + (($rd.ReadLine()) -split ' ')[1]
+                    while ($rd.ReadLine()) { }
+                    [IO.File]::AppendAllText($log, "$url`n")
+                    $r = $routes[$url]
+                    $status = if ($r) { [int]$r.status } else { 404 }
+                    $body = if ($r -and $r.body -is [byte[]]) { $r.body } elseif ($r -and $r.body) { [Text.Encoding]::UTF8.GetBytes([string]$r.body) } else { [byte[]]::new(0) }
+                    $hb = [Text.Encoding]::ASCII.GetBytes("HTTP/1.1 $status X`r`nContent-Length: $($body.Length)`r`nConnection: close`r`n`r`n")
+                    $s.Write($hb, 0, $hb.Length); $s.Write($body, 0, $body.Length); $s.Flush()
+                } catch { } finally { $c.Close() }
+            }
+        }
+        return $forge
+    }
+    function Stop-SkillForge($forge) {
+        $forge.listener.Stop()
+        $null = Wait-Job $forge.job -Timeout 5; Remove-Job $forge.job -Force -ErrorAction SilentlyContinue
+        $lines = @(if (Test-Path $forge.log) { Get-Content $forge.log -Encoding UTF8 })
+        Remove-Item $forge.log -ErrorAction SilentlyContinue
+        return $lines
+    }
+    $SkillEnv = @{ HTTPS_PROXY = ''; HTTP_PROXY = ''; ALL_PROXY = ''; NO_PROXY = '127.0.0.1,localhost'; CODEX_SDLC_TOKEN_127_0_0_1 = '' }
+
+    # 一個 skill 包的 repo → 用真的 skills pack 打成 zip（打包本身也一起測）。$Skills：名稱 → SKILL.md 的本文。
+    function New-SkillPackZip([string]$Version, [hashtable]$Skills, [string]$MinWorkflow = '', [string]$PackName = 'acme') {
+        $repo = Join-Path $SdlcRoot "skillrepo-$PackName-$Version"
+        Remove-Item $repo -Recurse -Force -ErrorAction SilentlyContinue
+        $meta = [ordered]@{ name = $PackName; version = $Version }
+        if ($MinWorkflow) { $meta['min-workflow-version'] = $MinWorkflow }
+        New-SdlcFile (Join-Path $repo 'skill-pack.json') ($meta | ConvertTo-Json)
+        foreach ($n in $Skills.Keys) {
+            New-SdlcFile (Join-Path $repo "skills/$n/SKILL.md") "---`nname: $n`ndescription: 團隊的 $n`n---`n$($Skills[$n])`n"
+        }
+        $out = Join-Path $SdlcRoot "skilldist-$PackName-$Version"
+        $j = Invoke-SdlcJson skills @{ Source = $repo; OutDir = $out } -Rest @('pack')
+        Assert-Equal 0 $j.exit "skills pack 失敗：$($j.warnings -join ' | ')"
+        return , [IO.File]::ReadAllBytes($j.data.zip)
+    }
+    # 發佈頁：最新版是 $Version，附件是那個 zip。
+    function Set-SkillRelease($forge, [string]$Version, [byte[]]$Zip) {
+        $api = "$($forge.a)/api/v1/repos/team/skills"; $web = "$($forge.a)/team/skills"
+        $forge.routes["$api/releases/latest"] = @{ status = 200; body = (@{
+            tag_name = "v$Version"; body = ''; html_url = "$web/releases/tag/v$Version"; draft = $false; prerelease = $false
+            assets = @(@{ name = "acme-$Version.zip"; browser_download_url = "$web/releases/download/v$Version/acme-$Version.zip" })
+        } | ConvertTo-Json -Depth 5) }
+        $forge.routes["$web/releases/download/v$Version/acme-$Version.zip"] = @{ status = 200; body = $Zip }
+    }
+    function New-SkillTarget([string]$Name, [string]$SourceUrl, [string[]]$Extra = @()) {
+        $rel = New-SdlcRelease "r-$Name" -Version '5.6.0' -Extra $Extra; $t = New-SdlcTarget "t-$Name"
+        Invoke-Sdlc install @{ Source = $rel; Target = $t } | Out-Null
+        if ($SourceUrl) { Set-SkillSources $t @(@{ name = 'acme'; source = $SourceUrl }) }
+        return $t
+    }
+    function Set-SkillSources([string]$t, $list) {
+        $p = Join-Path $t 'sdlc.config.json'
+        $c = Get-Content $p -Raw -Encoding UTF8 | ConvertFrom-Json
+        $c | Add-Member -NotePropertyName skills -NotePropertyValue ([pscustomobject]@{ sources = @($list) }) -Force
+        [IO.File]::WriteAllText($p, ($c | ConvertTo-Json -Depth 8), $Utf8)
+    }
+    function Invoke-SkillCmd([string]$t, [string]$action, [hashtable]$extra = @{}) {
+        $p = @{ Target = $t; CacheDir = (Join-Path $SdlcRoot 'cache') }
+        foreach ($k in $extra.Keys) { $p[$k] = $extra[$k] }
+        return Invoke-SdlcJson skills $p -Env $SkillEnv -Rest @($action)
+    }
+
+    It-Should '裝到 .agents/skills、記在自己的基準線；之後工作流連升兩次都不刪它' {
+        $forge = Start-SkillForge
+        try {
+            Set-SkillRelease $forge '1.0.0' (New-SkillPackZip '1.0.0' @{ 'team-style' = '團隊的寫法' })
+            $t = New-SkillTarget 'sk-basic' "gitea:$($forge.a)/team/skills"
+            $j = Invoke-SkillCmd $t 'update' @{ Yes = $true }
+            Assert-Equal 0 $j.exit "warnings: $($j.warnings -join ' | ')"
+            Assert-Equal 'applied' $j.data.result
+            $skill = Join-Path $t '.agents/skills/team-style/SKILL.md'
+            Assert-True (Test-Path $skill) 'skill 沒有裝進 .agents/skills'
+            $state = Get-Content (Join-Path $t 'bdd-docs/.sdlc/skill-sources/acme.json') -Raw | ConvertFrom-Json
+            Assert-Equal '1.0.0' $state.version
+            Assert-True ([bool]$state.files.PSObject.Properties['.agents/skills/team-style/SKILL.md']) '來源的基準線沒有記它擁有的檔'
+            $wf = Get-Content (Join-Path $t 'bdd-docs/.sdlc/installed-manifest.json') -Raw | ConvertFrom-Json
+            Assert-True (-not $wf.files.PSObject.Properties['.agents/skills/team-style/SKILL.md']) '團隊的 skill 被記進工作流的基準線'
+            # 基準線要 commit，而且誰都可以按更新：另一個人（另一份 clone）更新到同一版，寫出來的要一個 byte 都不差，合併才不會衝突。
+            $t2 = New-SkillTarget 'sk-basic-2' "gitea:$($forge.a)/team/skills"
+            Start-Sleep -Milliseconds 1100
+            Invoke-SkillCmd $t2 'update' @{ Yes = $true } | Out-Null
+            $b1 = [IO.File]::ReadAllBytes((Join-Path $t 'bdd-docs/.sdlc/skill-sources/acme.json'))
+            $b2 = [IO.File]::ReadAllBytes((Join-Path $t2 'bdd-docs/.sdlc/skill-sources/acme.json'))
+            Assert-True ([Convert]::ToBase64String($b1) -eq [Convert]::ToBase64String($b2)) '兩個人更新到同一版，來源的基準線卻不一樣（時間？順序？）—— 各自 commit 會衝突'
+            foreach ($v in '5.7.0', '5.8.0') {
+                $r = New-SdlcRelease "r-sk-basic-$v" -Version $v
+                Invoke-Sdlc update @{ Source = $r; Target = $t; Yes = $true } | Out-Null
+                Assert-True (Test-Path $skill) "工作流升到 $v 時把團隊的 skill 刪了"
+            }
+        } finally { Stop-SkillForge $forge | Out-Null; Remove-Item $SdlcRoot -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    It-Should '-Preview 一個檔都不寫；再跑一次是「已是最新」' {
+        $forge = Start-SkillForge
+        try {
+            Set-SkillRelease $forge '1.0.0' (New-SkillPackZip '1.0.0' @{ 'team-style' = 'x' })
+            $t = New-SkillTarget 'sk-pv' "gitea:$($forge.a)/team/skills"
+            $j = Invoke-SkillCmd $t 'update' @{ Preview = $true }
+            Assert-Equal 'preview' $j.data.result
+            Assert-Shape $j.data.sources[0] @{ name = 'string'; source = 'string'; from = 'string?'; to = 'string?'; status = 'string'; pack = 'string?'
+                                               added = 'array'; updated = 'array'; modified = 'array'; removed = 'array'; conflicts = 'array' }
+            Assert-True ('.agents/skills/team-style/SKILL.md' -in @($j.data.sources[0].added)) '計畫沒有列出新增的檔'
+            Assert-True (Test-Path (Join-Path $j.data.sources[0].pack 'skills/team-style/SKILL.md')) 'pack 指的不是驗過的那一包（extension 拿它開差異比對）'
+            Assert-True (-not (Test-Path (Join-Path $t '.agents/skills/team-style'))) '-Preview 寫了檔'
+            Invoke-SkillCmd $t 'update' @{ Yes = $true } | Out-Null
+            $again = Invoke-SkillCmd $t 'update' @{ Preview = $true }
+            Assert-Equal 'up-to-date' $again.data.result
+        } finally { Stop-SkillForge $forge | Out-Null; Remove-Item $SdlcRoot -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    It-Should '新版：沒動過的直接換、你改過的先備份再覆蓋、來源拿掉的備份後刪除' {
+        $forge = Start-SkillForge
+        try {
+            Set-SkillRelease $forge '1.0.0' (New-SkillPackZip '1.0.0' @{ 'a' = 'v1'; 'b' = 'v1'; 'c' = 'v1' })
+            $t = New-SkillTarget 'sk-v2' "gitea:$($forge.a)/team/skills"
+            Invoke-SkillCmd $t 'update' @{ Yes = $true } | Out-Null
+            New-SdlcFile (Join-Path $t '.agents/skills/b/SKILL.md') "---`nname: b`ndescription: 我改過`n---`n"
+            Set-SkillRelease $forge '2.0.0' (New-SkillPackZip '2.0.0' @{ 'a' = 'v2'; 'b' = 'v2' })
+            $j = Invoke-SkillCmd $t 'update' @{ Preview = $true }
+            $e = $j.data.sources[0]
+            Assert-Equal '1.0.0' $e.from; Assert-Equal '2.0.0' $e.to
+            Assert-True ('.agents/skills/a/SKILL.md' -in @($e.updated)) '沒動過的沒有列在「更新」'
+            Assert-True ('.agents/skills/b/SKILL.md' -in @($e.modified)) '改過的沒有列在「你改過的」'
+            Assert-True ('.agents/skills/c/SKILL.md' -in @($e.removed)) '來源拿掉的沒有列在「拿掉的」'
+            Invoke-SkillCmd $t 'update' @{ Yes = $true } | Out-Null
+            Assert-Match 'v2' ([IO.File]::ReadAllText((Join-Path $t '.agents/skills/b/SKILL.md')))
+            Assert-True (-not (Test-Path (Join-Path $t '.agents/skills/c'))) '來源拿掉的 skill 還在（連空資料夾都不該留）'
+            $bk = @(Get-ChildItem (Join-Path $t 'bdd-docs/.sdlc/backup-skills') -Recurse -File | ForEach-Object { $_.FullName -replace '\\', '/' })
+            Assert-True (@($bk | Where-Object { $_ -like '*/.agents/skills/b/SKILL.md' }).Count -eq 1) '改過的沒有備份就覆蓋了'
+            Assert-True (@($bk | Where-Object { $_ -like '*/.agents/skills/c/SKILL.md' }).Count -eq 1) '刪之前沒有備份'
+        } finally { Stop-SkillForge $forge | Out-Null; Remove-Item $SdlcRoot -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    It-Should '撞名：跟內建的、跟專案裡使用者自己的同名 → 那一個不裝、一個字都不碰，其他照裝' {
+        $forge = Start-SkillForge
+        try {
+            Set-SkillRelease $forge '1.0.0' (New-SkillPackZip '1.0.0' @{ 'house-style' = '團隊的'; 'mine' = '團隊的'; 'ok' = '團隊的' })
+            $t = New-SkillTarget 'sk-clash' "gitea:$($forge.a)/team/skills" -Extra @('.agents/skills/house-style/SKILL.md')
+            $builtin = [IO.File]::ReadAllText((Join-Path $t '.agents/skills/house-style/SKILL.md'))
+            New-SdlcFile (Join-Path $t '.agents/skills/mine/SKILL.md') '# 使用者自己的'
+            $j = Invoke-SkillCmd $t 'update' @{ Yes = $true }
+            $c = @($j.data.sources[0].conflicts)
+            Assert-Equal 'builtin' (@($c | Where-Object skill -eq 'house-style')[0].reason)
+            Assert-Equal 'unmanaged' (@($c | Where-Object skill -eq 'mine')[0].reason)
+            Assert-Equal $builtin ([IO.File]::ReadAllText((Join-Path $t '.agents/skills/house-style/SKILL.md'))) '內建的 skill 被團隊的蓋掉了'
+            Assert-Equal '# 使用者自己的' ([IO.File]::ReadAllText((Join-Path $t '.agents/skills/mine/SKILL.md'))) '使用者自己的 skill 被蓋掉了'
+            Assert-True (Test-Path (Join-Path $t '.agents/skills/ok/SKILL.md')) '沒撞名的沒有裝'
+            Assert-True ($j.warnings -join ' ' -match 'house-style') '撞名沒有講出來'
+        } finally { Stop-SkillForge $forge | Out-Null; Remove-Item $SdlcRoot -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    It-Should '驗不過的包整包不收：sha256 對不上、manifest 有 ../ 的路徑 —— 一個檔都不寫' {
+        $forge = Start-SkillForge
+        try {
+            $t = New-SkillTarget 'sk-bad' "gitea:$($forge.a)/team/skills"
+            foreach ($case in @(
+                @{ why = 'sha'; manifest = '{ "files": { "skills/evil/SKILL.md": "0000" } }' }
+                @{ why = 'path'; manifest = '{ "files": { "skills/../../AGENTS.md": "0000" } }' }
+            )) {
+                $dir = Join-Path $SdlcRoot "badpack-$($case.why)"
+                New-SdlcFile (Join-Path $dir 'skill-pack.json') '{ "name": "acme", "version": "1.0.0" }'
+                New-SdlcFile (Join-Path $dir 'manifest.json') $case.manifest
+                New-SdlcFile (Join-Path $dir 'skills/evil/SKILL.md') "---`nname: evil`ndescription: x`n---`n"
+                $zip = Join-Path $SdlcRoot "badpack-$($case.why).zip"
+                Compress-Archive -Path (Join-Path $dir '*') -DestinationPath $zip -Force
+                Set-SkillRelease $forge '1.0.0' ([IO.File]::ReadAllBytes($zip))
+                Remove-Item (Join-Path $SdlcRoot 'cache') -Recurse -Force -ErrorAction SilentlyContinue
+                $j = Invoke-SkillCmd $t 'update' @{ Yes = $true }
+                Assert-Equal 'invalid-pack' $j.data.sources[0].status "$($case.why)：驗不過卻沒有標出來"
+                Assert-True (-not (Test-Path (Join-Path $t '.agents/skills/evil'))) "$($case.why)：驗不過的包寫進了專案"
+                Assert-True (-not (Test-Path (Join-Path $t 'bdd-docs/.sdlc/skill-sources/acme.json'))) "$($case.why)：驗不過卻記了基準線"
+            }
+        } finally { Stop-SkillForge $forge | Out-Null; Remove-Item $SdlcRoot -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    It-Should '要比專案新的工作流 → 不裝，講要先升級工作流' {
+        $forge = Start-SkillForge
+        try {
+            Set-SkillRelease $forge '1.0.0' (New-SkillPackZip '1.0.0' @{ 'team-style' = 'x' } -MinWorkflow '9.0.0')
+            $t = New-SkillTarget 'sk-min' "gitea:$($forge.a)/team/skills"
+            $j = Invoke-SkillCmd $t 'update' @{ Yes = $true }
+            Assert-Equal 'needs-newer-workflow' $j.data.sources[0].status
+            Assert-True (-not (Test-Path (Join-Path $t '.agents/skills/team-style'))) '工作流太舊卻照裝了'
+        } finally { Stop-SkillForge $forge | Out-Null; Remove-Item $SdlcRoot -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    It-Should '設定檔拿掉來源 → 它裝的檔備份後刪除，基準線一起拿掉' {
+        $forge = Start-SkillForge
+        try {
+            Set-SkillRelease $forge '1.0.0' (New-SkillPackZip '1.0.0' @{ 'team-style' = 'x' })
+            $t = New-SkillTarget 'sk-rm' "gitea:$($forge.a)/team/skills"
+            Invoke-SkillCmd $t 'update' @{ Yes = $true } | Out-Null
+            Set-SkillSources $t @()
+            $j = Invoke-SkillCmd $t 'update' @{ Yes = $true }
+            Assert-Equal 'removed-from-config' $j.data.sources[0].status
+            Assert-True (-not (Test-Path (Join-Path $t '.agents/skills/team-style'))) '拿掉的來源裝的 skill 還在'
+            Assert-True (-not (Test-Path (Join-Path $t 'bdd-docs/.sdlc/skill-sources/acme.json'))) '拿掉的來源還有基準線'
+        } finally { Stop-SkillForge $forge | Out-Null; Remove-Item $SdlcRoot -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    It-Should 'skills check：有新版就講，doctor 讀得到；update.check = never 一條連線都沒有' {
+        $forge = Start-SkillForge
+        try {
+            Set-SkillRelease $forge '1.0.0' (New-SkillPackZip '1.0.0' @{ 'team-style' = 'x' })
+            $t = New-SkillTarget 'sk-chk' "gitea:$($forge.a)/team/skills"
+            Invoke-SkillCmd $t 'update' @{ Yes = $true } | Out-Null
+            Set-SkillRelease $forge '1.1.0' (New-SkillPackZip '1.1.0' @{ 'team-style' = 'y' })
+            $j = Invoke-SkillCmd $t 'check'
+            Assert-Equal 'newer' $j.data.sources[0].status
+            Assert-Equal '1.1.0' $j.data.sources[0].latest
+            $d = Invoke-SdlcJson doctor @{ Target = $t }
+            $s = @($d.data.skills.sources)[0]
+            # checkedAt 是 ISO 字串，但 ConvertFrom-Json 會把它讀成 DateTime —— 只看欄位在。
+            Assert-Shape $s @{ name = 'string'; installed = 'string?'; latest = 'string?'; newer = 'bool'; checkedAt = 'any'; error = 'string?' }
+            Assert-True $s.newer 'doctor 讀不到「有新版」—— 側欄不會提示'
+            $seenBefore = @(Get-Content $forge.log -ErrorAction SilentlyContinue).Count
+            $p = Join-Path $t 'sdlc.config.json'
+            $c = Get-Content $p -Raw -Encoding UTF8 | ConvertFrom-Json; $c.update.check = 'never'
+            [IO.File]::WriteAllText($p, ($c | ConvertTo-Json -Depth 8), $Utf8)
+            $n = Invoke-SkillCmd $t 'check'
+            Assert-Equal 'disabled' $n.data.status
+            Assert-Equal $seenBefore (@(Get-Content $forge.log -ErrorAction SilentlyContinue).Count) 'update.check = never 還是連了網'
+        } finally { Stop-SkillForge $forge | Out-Null; Remove-Item $SdlcRoot -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    It-Should '裝了 Claude Code 那半的專案：.claude/skills 也寫一份（agent-lint 檢查 16 要兩邊一致）' {
+        $forge = Start-SkillForge
+        try {
+            Set-SkillRelease $forge '1.0.0' (New-SkillPackZip '1.0.0' @{ 'team-style' = 'x' })
+            $t = New-SkillTarget 'sk-claude' "gitea:$($forge.a)/team/skills"
+            # Test-ClaudeInstalled 看的是工作流基準線裡有沒有這套的子代理
+            $blPath = Join-Path $t 'bdd-docs/.sdlc/installed-manifest.json'
+            $bl = Get-Content $blPath -Raw | ConvertFrom-Json
+            $bl.files | Add-Member -NotePropertyName '.claude/agents/sa-analyst.md' -NotePropertyValue 'x'
+            New-SdlcFile $blPath ($bl | ConvertTo-Json -Depth 6)
+            Invoke-SkillCmd $t 'update' @{ Yes = $true } | Out-Null
+            $a = Join-Path $t '.agents/skills/team-style/SKILL.md'; $b = Join-Path $t '.claude/skills/team-style/SKILL.md'
+            Assert-True (Test-Path $b) '.claude/skills 沒有寫'
+            Assert-Equal ([IO.File]::ReadAllText($a)) ([IO.File]::ReadAllText($b)) '兩邊不一樣'
+        } finally { Stop-SkillForge $forge | Out-Null; Remove-Item $SdlcRoot -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    It-Should 'skills pack：frontmatter 的 name 跟資料夾不同、或沒有 description → 不打包' {
+        try {
+            foreach ($case in @(
+                @{ why = 'name'; md = "---`nname: other`ndescription: x`n---`n" }
+                @{ why = 'desc'; md = "---`nname: team-style`n---`n" }
+            )) {
+                $repo = Join-Path $SdlcRoot "badrepo-$($case.why)"
+                New-SdlcFile (Join-Path $repo 'skill-pack.json') '{ "name": "acme", "version": "1.0.0" }'
+                New-SdlcFile (Join-Path $repo 'skills/team-style/SKILL.md') $case.md
+                $j = Invoke-SdlcJson skills @{ Source = $repo; OutDir = (Join-Path $SdlcRoot 'out') } -Rest @('pack')
+                Assert-Equal 2 $j.exit "$($case.why)：壞的 skill 照樣打包了"
+                Assert-True (-not (Test-Path (Join-Path $SdlcRoot 'out/acme-1.0.0.zip'))) "$($case.why)：產生了 zip"
+            }
         } finally { Remove-Item $SdlcRoot -Recurse -Force -ErrorAction SilentlyContinue }
     }
 }

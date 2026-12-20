@@ -210,6 +210,31 @@ async function gate(rel, files, extra = []) {
     const c = (0, contract_1.parseCheckUpdate)(await sdlc('check-update', ['-IfDue']));
     strict_1.default.equal(c.status, 'disabled');
 });
+// 團隊 skill（5.6.0）：兩個語言之間的合約。來源指到一個連不到的位址 —— 不連真的伺服器，也能讓 doctor、check、update -Preview
+// 三個真實輸出各走一次 extension 的解析（有檔要動的那種形狀由 test-sdlc.ps1 的假發佈頁驗）。
+(0, node_test_1.test)('團隊 skill：doctor／skills check／skills update -Preview 的真實輸出讀得懂', async () => {
+    const cfg = path.join(project, 'sdlc.config.json');
+    const before = fs.readFileSync(cfg, 'utf8');
+    try {
+        const json = JSON.parse(before);
+        json.update.check = 'daily';
+        json.skills = { sources: [{ name: 'team', source: 'gitea:http://127.0.0.1:9/team/skills' }] };
+        fs.writeFileSync(cfg, JSON.stringify(json, null, 2));
+        const d = (0, contract_1.parseDoctor)(await sdlc('doctor'));
+        strict_1.default.deepEqual(d.skills.map((s) => [s.name, s.installed, s.error]), [['team', null, null]]);
+        strict_1.default.match((0, tree_1.skillsStatusNode)({ doctor: d, rootPath: project }).label, /team 還沒裝/);
+        const c = (0, contract_1.parseSkillsCheck)(await sdlc('skills', ['check']));
+        strict_1.default.equal(c.status, 'checked');
+        strict_1.default.equal(c.sources[0].status, 'unreachable');
+        const u = (0, contract_1.parseSkillsUpdate)(await sdlc('skills', ['update', '-Preview']));
+        strict_1.default.equal(u.sources[0].status, 'unreachable');
+        strict_1.default.deepEqual(u.sources[0].added, []);
+        strict_1.default.ok(!fs.existsSync(path.join(project, 'bdd-docs/.sdlc/skill-sources/team.json')), '連不到來源卻寫了狀態檔');
+    }
+    finally {
+        fs.writeFileSync(cfg, before);
+    }
+});
 (0, node_test_1.test)('修正輪上限：面板寫進去的值（經 set），doctor 與 handoff-lint 都照它算', async () => {
     const w = (0, contract_1.parseSet)(await sdlc('set', ['review.maxRounds=5']));
     strict_1.default.equal(w.error, null);

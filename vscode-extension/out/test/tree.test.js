@@ -368,3 +368,32 @@ const statusRows = (i) => (0, tree_1.buildSettingsTree)(i)[0].children;
     strict_1.default.equal(h.command?.command, 'codexSdlc.repair');
     strict_1.default.ok(![...n.keys()].some((k) => k.startsWith('status/issues/') && /hooks/.test(n.get(k).label)), 'hooks 的問題重複列了兩次');
 });
+(0, node_test_1.test)('團隊 skill：沒設來源就沒有那一行；有新版 → 點一下更新，但不算待辦（不進卡片、不進數字）；設定寫錯 → 算', () => {
+    const withSkills = (sources) => input({ doctor: doctor((x) => { x.skills = { sources }; }) });
+    strict_1.default.ok(!nodes(input()).has('status/skills'), '沒設來源卻多了一行');
+    const newer = withSkills([{ name: 'acme', installed: '1.0.0', latest: '1.1.0', newer: true, checkedAt: null, error: null }]);
+    const n = nodes(newer).get('status/skills');
+    strict_1.default.match(n.label, /acme 1\.1\.0/);
+    strict_1.default.equal(n.command?.command, 'codexSdlc.updateSkills');
+    strict_1.default.equal((0, tree_1.attentionCount)(newer), 0, '有新版被算成待辦 —— 提示不得變成要處理的事');
+    const notInstalled = nodes(withSkills([{ name: 'acme', installed: null, latest: null, newer: false, checkedAt: null, error: null }])).get('status/skills');
+    strict_1.default.match(notInstalled.label, /還沒裝/);
+    const ok = nodes(withSkills([{ name: 'acme', installed: '1.1.0', latest: '1.1.0', newer: false, checkedAt: null, error: null }])).get('status/skills');
+    strict_1.default.match(ok.label, /已是最新/);
+    const bad = withSkills([{ name: 'Acme', installed: null, latest: null, newer: false, checkedAt: null, error: 'bad-name' }]);
+    strict_1.default.equal(nodes(bad).get('status/skills').tone, 'error');
+    strict_1.default.equal((0, tree_1.attentionCount)(bad), 1, '設定寫錯沒有算成待辦');
+});
+(0, node_test_1.test)('團隊 skill 的確認對話框：只列要動的；.claude/skills 那一份不重複列；撞名講得出原因', () => {
+    const base = { source: 'x', reason: null, pack: 'C:/p', added: [], updated: [], modified: [], removed: [], conflicts: [] };
+    const lines = (0, tree_1.describeSkillPlan)([
+        { ...base, name: 'acme', from: '1.0.0', to: '2.0.0', status: 'changes', modified: ['.agents/skills/b/SKILL.md', '.claude/skills/b/SKILL.md'], conflicts: [{ skill: 'safe-change', reason: 'builtin', with: null }] },
+        { ...base, name: 'other', from: '1.0.0', to: '1.0.0', status: 'up-to-date' },
+    ]);
+    const text = lines.join('\n');
+    strict_1.default.match(text, /acme：1\.0\.0 → 2\.0\.0/);
+    strict_1.default.match(text, /你改過的（先備份再覆蓋）：\.agents\/skills\/b\/SKILL\.md$/m);
+    strict_1.default.ok(!text.includes('.claude/'), '.claude/skills 那一份重複列了');
+    strict_1.default.match(text, /不裝 safe-change：跟工作流內建的同名/);
+    strict_1.default.ok(!text.includes('other'), '已是最新的來源也列進對話框');
+});

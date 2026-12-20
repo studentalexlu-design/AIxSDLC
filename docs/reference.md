@@ -70,6 +70,7 @@
 | `agents.<名稱>.model`／`.effort` | `inherit` | 可用值見 `sdlc.ps1 models`（問這台的 `codex`：`PATH` 上的，沒有就用 OpenAI VS Code 擴充內附的）。只作用於 Codex；Claude Code 的子代理一律跟主對話同一個模型 |
 | `review.maxRounds` | `3` | 審核修正輪上限（1–5） |
 | `update.check`／`update.source` | `daily`／安裝時帶入 | 更新檢查與來源 |
+| `skills.sources` | 空 | 團隊共用 skill 的來源，見下面「團隊共用的 skill」 |
 
 ```powershell
 pwsh .codex/scripts/sdlc.ps1 set agents.reviewer.effort=high -Apply
@@ -125,6 +126,35 @@ pwsh .codex/scripts/sdlc.ps1 lab -Report -Target <該資料夾>  # 做完之後�
 
 設定面板、狀態列與 Problems 標示；詳見 [vscode-extension/README.md](../vscode-extension/README.md)。5.1.0 起發佈物不附 vsix，要用的話由維護者以 `pack -WithExtension` 產生。
 
+## 團隊共用的 skill
+
+同一批 skill 要發到好幾個專案時，用 skill 來源（5.6.0 起）。設計與取捨見 [skill-sources-plan.md](skill-sources-plan.md)。
+
+維護 skill 的人：
+
+```powershell
+pwsh .codex/scripts/sdlc.ps1 skills pack -Source <skill repo>   # 產出 dist/<name>-<version>.zip，放上 release（tag = 版本）
+```
+
+skill repo 根目錄放 `skill-pack.json`（`name`、`version`，可加 `min-workflow-version`），skill 放在 `skills/<名稱>/SKILL.md`（frontmatter 要有 `name`、`description`）。
+
+用的專案：
+
+```json
+"skills": { "sources": [ { "name": "acme-team", "source": "gitea:https://git.acme.local/team/sdlc-skills" } ] }
+```
+
+```powershell
+pwsh .codex/scripts/sdlc.ps1 skills check              # 有沒有新版（-IfDue 照 update.check）
+pwsh .codex/scripts/sdlc.ps1 skills update -Preview    # 列計畫；拿掉 -Preview 確認後才寫，-Only <來源> 只動一個
+```
+
+- `source` 寫法與 token 同 `update.source`。裝到 `.agents/skills/<名稱>/`（裝了 Claude Code 那半的專案也寫 `.claude/skills/`）。
+- 每個來源一份基準線 `bdd-docs/.sdlc/skill-sources/<來源>.json`，**要跟 skill 一起 commit**。工作流升級不會動這些 skill。
+- 你改過的檔先備份到 `bdd-docs/.sdlc/backup-skills/` 再覆蓋；來源拿掉的、設定裡拿掉的整個來源，備份後刪除。
+- 跟內建 skill、另一個來源、或專案裡不歸這個來源管的資料夾同名的，不裝，計畫裡講原因。
+- extension：背景跟著更新檢查一起查，狀態區多一列「團隊 skill」，點一下列計畫、可看差異、同意才寫。
+
 ## 升級
 
 ```powershell
@@ -132,6 +162,7 @@ pwsh <新版目錄>/.codex/scripts/sdlc.ps1 update -Target <專案路徑>   # -P
 ```
 
 - 使用者改過的工具檔先備份至 `bdd-docs/.sdlc/backup-{舊版}/`；`guidelines/` 不變動。
+- 只刪以前出貨過、這一版拿掉的檔（manifest 的退役清單）；自己放進 `.codex/`、`.agents/` 的檔（例如團隊自己的 skill）不刪、不覆蓋（5.5.1 起）。
 - 裝過 Claude Code 那半的專案用 `-claude.zip` 那一份升級；拿只有 Codex 的 zip 會被擋下（`fetch` 會替這種專案挑對的那一份）。
 - `hooks.json` 變更後須重新信任：`update` 加 `-TrustHooks`，或事後執行 `trust-hooks`。變更內容見 `sdlc.ps1 whatsnew` 或 [CHANGELOG.md](../CHANGELOG.md)。
 - `update.source` 格式：`https://github.com/<owner>/<repo>`、`https://gitlab.com/<group>/<project>`，或 `gitea:<url>`／`gitlab:<url>`／`github:<url>`。私有 repo 的 token 置於 `CODEX_SDLC_TOKEN_<主機>`。

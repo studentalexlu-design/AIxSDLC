@@ -64,7 +64,7 @@ pwsh <新版目錄>/.codex/scripts/sdlc.ps1 update -Target <專案路徑>   # �
 | 文件 | 內容 |
 | --- | --- |
 | [使用範例](docs/usage-examples.md) | 各種開發情境怎麼開口、接下來會怎麼走 |
-| [參考手冊](docs/reference.md) | 安裝細節、產出、設定、團隊規範、組織政策、驗證 hooks、疑難排解 |
+| [參考手冊](docs/reference.md) | 安裝細節、產出、設定、團隊規範、團隊共用的 skill、組織政策、驗證 hooks、疑難排解 |
 | [CHANGELOG](CHANGELOG.md) | 各版變更與升級注意事項 |
 | [VS Code extension](vscode-extension/README.md) | 設定面板、狀態列與 Problems 標示（選用） |
 | [設計理由](docs/design-rationale.md)、[維護者須知](docs/maintainers.md) | 為什麼這樣設計；給維護這套工作流的人 |
