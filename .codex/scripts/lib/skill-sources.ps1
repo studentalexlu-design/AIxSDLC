@@ -1,5 +1,5 @@
 # skill-sources.ps1
-# 團隊共用的 skill：skill 來源（5.6.0）。設計、取捨與不做的事見 docs/skill-sources-plan.md。
+# 團隊共用的 skill：skill 來源（5.6.0）。設計、取捨與不做的事見 docs/skill-sources.md。
 #
 # 專案在 sdlc.config.json 的 skills.sources 列出來源（寫法同 update.source）。每個來源是一個 skill 包的發佈頁：
 # release 附一個 zip，裡面是 skill-pack.json、manifest.json（每個檔一個 sha256）與 skills/<名稱>/…（由 skills pack 產生）。

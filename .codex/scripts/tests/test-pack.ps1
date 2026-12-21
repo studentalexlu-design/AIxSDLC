@@ -115,7 +115,8 @@ Describe-Suite 'pack / 兩份 zip：只有 Codex 的照原本的方式，含 Cla
         New-Item -ItemType Directory -Path $root -Force | Out-Null
         foreach ($d in '.codex', '.agents', 'guidelines') { Copy-Item (Join-Path (Get-Location) $d) (Join-Path $root $d) -Recurse -Force }
         Copy-Item (Join-Path (Get-Location) 'AGENTS.md') $root
-        Remove-Item (Join-Path $root '.codex/scripts/tests') -Recurse -Force -ErrorAction SilentlyContinue
+        # 測試套件只留一支（它只要在 git 歷史裡、在資料夾裡）：驗的是「維護者專用的檔不出貨、落進退役清單」。
+        Get-ChildItem (Join-Path $root '.codex/scripts/tests') -File | Where-Object Name -ne 'run-tests.ps1' | Remove-Item -Force
         # 退役清單從 git 歷史算：第一個 commit 多一個 skill，第二個 commit 把它拿掉。
         $g = @('-C', $root, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false')
         New-Item -ItemType Directory -Path (Join-Path $root '.agents/skills/old-skill') -Force | Out-Null
@@ -138,7 +139,12 @@ Describe-Suite 'pack / 兩份 zip：只有 Codex 的照原本的方式，含 Cla
                 $names = @($z.Entries | ForEach-Object { $_.FullName -replace '\\', '/' })
                 Assert-Equal 0 @($names | Where-Object { $_ -like '.claude/*' -and -not $_.EndsWith('/') }).Count "只有 Codex 的那一份帶了 .claude/：$(@($names | Where-Object { $_ -like '.claude/*' }) -join ', ')"
                 Assert-True ($names -contains '.codex/agents/implementer.toml') 'zip 裡沒有工具檔'
+                $maint = @($names | Where-Object { $_ -like '.codex/scripts/tests/*' -or $_ -eq '.codex/scripts/pack.ps1' })
+                Assert-Equal 0 $maint.Count "維護者專用的檔出貨了（消費端用不到，vsix 內附的 payload 也跟著變大）：$($maint -join ', ')"
                 $m = (Read-ZipEntry $z '.codex/bdd-workflow/manifest.json') | ConvertFrom-Json
+                foreach ($want in '.codex/scripts/tests/run-tests.ps1', '.codex/scripts/pack.ps1') {
+                    Assert-True (@($m.retired) -contains $want) "以前出貨過的 $want 沒列進退役清單 —— 已安裝的專案留著一份刪不掉的舊檔"
+                }
                 Assert-Equal 0 @($m.files.PSObject.Properties.Name | Where-Object { $_ -like '.claude/*' }).Count 'manifest 列了 .claude/ 的檔'
                 Assert-Equal $j.file_count $m.file_count
                 Assert-True (@($m.retired) -contains '.agents/skills/old-skill/SKILL.md') '拿掉的 skill 沒有列進退役清單 —— 已安裝的專案刪不掉它'
@@ -156,7 +162,8 @@ Describe-Suite 'pack / 兩份 zip：只有 Codex 的照原本的方式，含 Cla
                 $claudeInManifest = @($m.files.PSObject.Properties.Name | Where-Object { $_ -like '.claude/*' })
                 Assert-True ($claudeInManifest -contains '.claude/agents/implementer.md') 'manifest 沒列產生的子代理 —— 升級分不出它是不是這套的'
                 Assert-Equal ($j.file_count + $claudeInManifest.Count) $j.claude_file_count
-                foreach ($want in '.agents/skills/old-skill/SKILL.md', '.claude/skills/old-skill/SKILL.md') {
+                Assert-Equal 0 @($names | Where-Object { $_ -like '.codex/scripts/tests/*' -or $_ -eq '.codex/scripts/pack.ps1' }).Count '-claude.zip 帶了維護者專用的檔'
+                foreach ($want in '.agents/skills/old-skill/SKILL.md', '.claude/skills/old-skill/SKILL.md', '.codex/scripts/tests/run-tests.ps1') {
                     Assert-True (@($m.retired) -contains $want) "-claude.zip 的退役清單沒有 $want（產生的檔要照規則從歷史推回去）"
                 }
                 Assert-True (@($m.retired) -notcontains '.claude/agents/implementer.md') '這一版還在的子代理被列成退役'

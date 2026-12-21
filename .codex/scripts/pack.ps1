@@ -65,6 +65,11 @@ function Read-StdinUtf8 {
 
 $ToolRoots  = @('.codex', '.agents')
 $ToolFiles  = @('AGENTS.md')
+# 只給維護這套工作流的人用的檔，不出貨（zip 與 vsix 內附的 payload 都沒有）（5.6.1 起）：
+#   - 測試套件：消費端專案沒有人跑，卻佔發佈物約四分之一（vsix 太大傳不上發佈頁）。
+#   - pack.ps1：在消費端專案跑會拿**那個專案**的 git 歷史算退役清單 —— 算出來是錯的。
+# 它們以前出貨過，所以會落進退役清單：已安裝的專案下一次 update 刪掉（改過的先備份）。
+$MaintainerOnly = '^\.codex/scripts/(tests/|pack\.ps1$)'
 $VersionRel = '.codex/bdd-workflow/bdd-workflow-version.json'
 $ManifestRel = '.codex/bdd-workflow/manifest.json'
 $ExtensionDir = 'vscode-extension'
@@ -188,7 +193,7 @@ foreach ($d in $ToolRoots) {
     }
 }
 foreach ($f in $ToolFiles) { if (Test-Path (Join-Path $Root $f)) { $files += $f } }
-$files = @($files | Where-Object { $_ -ne $ManifestRel } | Sort-Object -Unique)
+$files = @($files | Where-Object { $_ -ne $ManifestRel -and $_ -notmatch $MaintainerOnly } | Sort-Object -Unique)
 if (-not $files) { Fail '沒有收集到任何檔案。' }
 
 # ---- staging（絕不動工作區）----
