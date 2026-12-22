@@ -2,14 +2,14 @@
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "(?i)(subagent|spawn|send_input|^agent$|^task$)",
+        "matcher": "(?i)(subagent|spawn|send_input|followup_task|collaborationsend_message|^agent$|^task$)",
         "hooks": [
           {
             "type": "command",
             "command": "pwsh -NoProfile -ExecutionPolicy Bypass -File .codex/scripts/handoff-lint.ps1",
             "commandWindows": "$env:PSExecutionPolicyPreference='Bypass'; & ./.codex/scripts/handoff-lint.ps1; exit $LASTEXITCODE",
             "timeout": 15,
-            "statusMessage": "Enforcing handoff contract before subagent spawn or send_input"
+            "statusMessage": "Enforcing handoff contract before subagent spawn or follow-up"
           }
         ]
       }

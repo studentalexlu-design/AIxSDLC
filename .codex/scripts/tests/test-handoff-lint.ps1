@@ -396,6 +396,12 @@ Describe-Suite 'handoff-lint / send_input（修正輪交回原本那個 implemen
         Assert-Match 'send_input blocked' $r.stderr
     }
 
+    It-Should 'secret 緊貼著中文 → 照樣擋' {
+        $r = Invoke-Script $Script -Stdin (New-SendPayload '密碼password: Abcdefgh1234567')
+        Assert-Equal 2 $r.exit '中文字被當成單字的一部分，密碼送出去了'
+        Assert-Match 'secret-literal' $r.stderr
+    }
+
     It-Should '帶 mode: fix 的 send_input 是修正輪：超過上限 → 擋' {
         $r = Invoke-Script $Script -Stdin (New-SendPayload (New-FixMessage '- round: 4')) -Params @{ MaxReviewRounds = 3 }
         Assert-Equal 2 $r.exit '修正輪交回原本的 implementer 就繞過了上限'
@@ -421,6 +427,142 @@ Describe-Suite 'handoff-lint / send_input（修正輪交回原本那個 implemen
         Assert-Equal 2 $r.exit '豁免漏到 spawn 了'
         Assert-Match 'missing-mode' $r.stderr
         Assert-Match 'spawn blocked' $r.stderr
+    }
+}
+
+Describe-Suite 'handoff-lint / Codex 多代理 V2（spawn_agent／followup_task）' {
+
+    # 5.6.1 以前這裡一條都沒有：followup_task 不在 matcher 裡，修正輪第 9 輪照樣送到子代理；message 是密文時，
+    # 每一次合法的委派都被 missing-mode 擋下。形狀是 0.162.1 與 0.179.0 錄到的；密文是照 openai/codex#33284 的描述做的。
+    $V2Cipher = 'gAAAAABl' + ('Zk9xQ1d2' * 40) + '=='
+    $V2Id = 'v2-' + [guid]::NewGuid().ToString('N').Substring(0, 8)
+    $V2Slug = $V2Id -replace '-', '_'
+    $V2Build = "feature-id: $V2Id`nmode: build`nspec: bdd-docs/$V2Id/spec.md`nsummary: 依驗收條件實作。"
+    function New-V2Spawn([string]$message, [string]$task, [string]$fork = 'none', [string]$AgentType) {
+        $ti = @{ task_name = $task; agent_type = 'implementer'; message = $message }
+        if ($fork) { $ti.fork_turns = $fork }
+        return (New-CodexHookPayload -Event 'PreToolUse' -Tool 'collaborationspawn_agent' -ToolInput $ti -AgentType $AgentType)
+    }
+    function New-V2Followup([string]$message, [string]$target, [string]$tool = 'collaborationfollowup_task') {
+        return (New-CodexHookPayload -Event 'PreToolUse' -Tool $tool -ToolInput @{ target = $target; message = $message })
+    }
+    function New-V2Fix([int]$round, [string]$extra = '') { return "feature-id: $V2Id`nmode: fix`nround: $round`n$($extra)spec: bdd-docs/$V2Id/spec.md`nsummary: 照 review.md 修。" }
+    function Set-V2File([string]$name, [string]$text) {
+        [void][IO.Directory]::CreateDirectory("$((Get-Location).Path)/bdd-docs/$V2Id")
+        [IO.File]::WriteAllText("$((Get-Location).Path)/bdd-docs/$V2Id/$name", $text, [Text.UTF8Encoding]::new($false))
+    }
+    function Remove-V2Files {
+        Remove-Item "bdd-docs/$V2Id" -Recurse -Force -ErrorAction SilentlyContinue
+        Remove-Item "bdd-docs/.cache/handoff/fix-$V2Slug.json" -Force -ErrorAction SilentlyContinue
+    }
+    $V2Fail = "VERDICT: FAIL`n`n1. [必修] src/A.cs:3 —— 沒檢查狀態`n"
+
+    It-Should 'spawn 帶 fork_turns: "none" 的明文 handoff → 放行' {
+        $r = Invoke-Script $Script -Stdin (New-V2Spawn $V2Build "build_$V2Slug")
+        Assert-Equal 0 $r.exit "stderr: $($r.stderr)"
+    }
+
+    It-Should 'spawn 沒寫 fork_turns、寫 all、寫數字 → 都擋（主對話會複製給子代理，reviewer 就不獨立了）' {
+        foreach ($f in @('', 'all', '3')) {
+            $r = Invoke-Script $Script -Stdin (New-V2Spawn $V2Build "build_$V2Slug" $f)
+            Assert-Equal 2 $r.exit "fork_turns='$f' 被放行了"
+            Assert-Match 'fork-not-none' $r.stderr
+        }
+    }
+
+    It-Should '命名空間被改掉（agentsspawn_agent）也認得出是 V2；V1 的 spawn 不要求 fork_turns' {
+        $ti = @{ task_name = "build_$V2Slug"; agent_type = 'implementer'; message = $V2Build }
+        $r = Invoke-Script $Script -Stdin (New-CodexHookPayload -Event 'PreToolUse' -Tool 'agentsspawn_agent' -ToolInput $ti)
+        Assert-Match 'fork-not-none' $r.stderr
+        $r = Invoke-Script $Script -Stdin (New-CodexHookPayload -Event 'PreToolUse' -Tool 'spawn_agent' -ToolInput @{ agent_type = 'implementer'; message = $V2Build })
+        Assert-Equal 0 $r.exit "V1 的委派被 V2 的規則擋了；stderr: $($r.stderr)"
+    }
+
+    It-Should 'followup_task 帶 mode: fix 是修正輪：超過上限 → 擋；上限內 → 放行並說第幾輪；沒帶 mode → 追問，放行' {
+        $r = Invoke-Script $Script -Stdin (New-V2Followup (New-V2Fix 9) "build_$V2Slug") -Params @{ MaxReviewRounds = 3 }
+        Assert-Equal 2 $r.exit '修正輪換成 followup_task 就繞過了上限'
+        Assert-Match 'review-loop-exceeded' $r.stderr
+        Assert-Match 'followup_task blocked' $r.stderr
+        $r = Invoke-Script $Script -Stdin (New-V2Followup (New-V2Fix 1) "build_$V2Slug") -Params @{ MaxReviewRounds = 3 }
+        Assert-Equal 0 $r.exit "stderr: $($r.stderr)"
+        Assert-Match '修正輪 1／上限 3' $r.stdout
+        $r = Invoke-Script $Script -Stdin (New-V2Followup '失敗訊息的前 3 行貼一下。' "build_$V2Slug")
+        Assert-Equal 0 $r.exit "追問被擋了；stderr: $($r.stderr)"
+    }
+
+    It-Should 'send_message 夾了 secret → 擋；MCP 的 send_message 不是委派，不套 V2 的規則' {
+        $r = Invoke-Script $Script -Stdin (New-V2Followup 'api_key: sk-live-9f8e7d6c5b4a3210' "build_$V2Slug" 'collaborationsend_message')
+        Assert-Equal 2 $r.exit
+        Assert-Match 'send_message blocked' $r.stderr
+        $m = (Get-Content '.codex/hooks.json' -Raw -Encoding UTF8 | ConvertFrom-Json).hooks.PreToolUse[0].matcher
+        Assert-True (-not [regex]::IsMatch('mcp__slack__send_message', $m)) 'matcher 攔到 MCP 的 send_message —— 長一點的 Slack 訊息會被長度檢查擋下'
+    }
+
+    It-Should '子代理再委派 → 擋，而且只講這一件（不叫它去補欄位）' {
+        $r = Invoke-Script $Script -Stdin (New-V2Spawn '幫我查一下' 'helper' '' 'implementer')
+        Assert-Equal 2 $r.exit 'V2 不理會 max_depth，這裡不擋就沒有東西擋'
+        Assert-Match 'nested-delegation' $r.stderr
+        Assert-True ($r.stderr -notmatch 'missing-mode|fork-not-none') "混進了別的理由：$($r.stderr)"
+    }
+
+    It-Should '密文的 spawn：task_name 認得出 mode 與有 spec.md 的 feature → 放行，並說明內容沒查' {
+        try {
+            Set-V2File 'spec.md' "# x`n"
+            foreach ($t in @("build_$V2Slug", "code_$($V2Slug)_2", 'analyze_brand_new')) {
+                $r = Invoke-Script $Script -Stdin (New-V2Spawn $V2Cipher $t)
+                Assert-Equal 0 $r.exit "合法的委派（$t）因為訊息是密文被擋；stderr: $($r.stderr)"
+                Assert-Match '訊息是密文' $r.stdout
+            }
+        } finally { Remove-V2Files }
+    }
+
+    It-Should '密文的 spawn：task_name 看不出 mode → 擋，修法講的是 task_name；feature 沒有 spec.md → 擋' {
+        $r = Invoke-Script $Script -Stdin (New-V2Spawn $V2Cipher 'worker')
+        Assert-Equal 2 $r.exit
+        Assert-Match 'missing-mode' $r.stderr
+        Assert-Match 'task_name 改成' $r.stderr '理由沒講怎麼改 —— 重送訊息內容是沒用的'
+        Assert-True ($r.stderr -notmatch 'missing-feature-id') '同一件事講了兩次'
+        $r = Invoke-Script $Script -Stdin (New-V2Spawn $V2Cipher "build_$V2Slug")
+        Assert-Equal 2 $r.exit '沒有 spec.md 就開工'
+        Assert-Match 'missing-spec-ref' $r.stderr
+    }
+
+    It-Should '密文的修正輪：沒先跑 -SelfCheck → 擋；跑過 → 放行並報輪次；審核換了一輪 → 收據失效' {
+        try {
+            Set-V2File 'spec.md' "# x`n"; Set-V2File 'review.md' $V2Fail
+            $send = New-V2Followup $V2Cipher "/root/build_$V2Slug"
+            $r = Invoke-Script $Script -Stdin $send
+            Assert-Equal 2 $r.exit '看不到 round 卻放行了'
+            Assert-Match 'fix-needs-selfcheck' $r.stderr
+            Assert-Equal 0 (Invoke-Script $Script -Stdin (New-V2Fix 1) -Params @{ SelfCheck = $true }).exit
+            $r = Invoke-Script $Script -Stdin $send
+            Assert-Equal 0 $r.exit "跑過 -SelfCheck 還是被擋；stderr: $($r.stderr)"
+            Assert-Match '修正輪 1／上限 3' $r.stdout
+            Set-V2File 'review.md' ($V2Fail + "2. [必修] src/B.cs:9 —— 另一個`n")
+            $r = Invoke-Script $Script -Stdin $send
+            Assert-Equal 2 $r.exit '上一輪的收據拿來過這一輪'
+        } finally { Remove-V2Files }
+    }
+
+    It-Should '收據不是通行證：-SelfCheck 超過上限不留收據；有 [需決定] 時 decision 要在收據裡' {
+        try {
+            Set-V2File 'spec.md' "# x`n"; Set-V2File 'review.md' "VERDICT: FAIL`n`n1. [需決定] src/A.cs:3 —— 要不要通知`n"
+            $send = New-V2Followup $V2Cipher "build_$V2Slug"
+            Assert-Equal 2 (Invoke-Script $Script -Stdin (New-V2Fix 9 "decision: src/A.cs —— 要`n") -Params @{ SelfCheck = $true }).exit
+            Assert-Equal 2 (Invoke-Script $Script -Stdin (New-V2Fix 1) -Params @{ SelfCheck = $true }).exit '沒帶使用者的選擇就過了'
+            Assert-Equal 2 (Invoke-Script $Script -Stdin $send).exit '沒過的 -SelfCheck 留下了收據'
+            Assert-Equal 0 (Invoke-Script $Script -Stdin (New-V2Fix 1 "decision: src/A.cs —— 要`n") -Params @{ SelfCheck = $true }).exit
+            $r = Invoke-Script $Script -Stdin $send
+            Assert-Equal 0 $r.exit "stderr: $($r.stderr)"
+        } finally { Remove-V2Files }
+    }
+
+    It-Should '審核已經 PASS（或還沒審）時，密文的 followup_task 是追問 → 放行' {
+        try {
+            Set-V2File 'spec.md' "# x`n"; Set-V2File 'review.md' "VERDICT: PASS`n"
+            $r = Invoke-Script $Script -Stdin (New-V2Followup $V2Cipher "build_$V2Slug")
+            Assert-Equal 0 $r.exit "stderr: $($r.stderr)"
+        } finally { Remove-V2Files }
     }
 }
 

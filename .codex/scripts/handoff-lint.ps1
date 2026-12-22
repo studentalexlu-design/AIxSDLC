@@ -8,7 +8,13 @@
 #   send_input 的訊息**帶了 `mode:`** → 就是一次 handoff，檢查跟 spawn 一模一樣（mode: fix 要 round、spec.md 路徑、受上限）；
 #   **沒帶** → 那是追問或補資料，只查長度與禁用 payload，不要求 mode／feature-id（每一次追問都要帶 round 是擋錯人）。
 #
+# v5.7.0 起也認 Codex 的多代理 V2（gpt-5.6-sol 起的模型幾乎都走它；0.162.1 與 0.179.0 實測，tool_name 是 `collaborationspawn_agent`
+# 這種「命名空間直接黏在前面」的寫法）：followup_task／send_message 跟 send_input 同一套規則，另外多查三件（下面的 0a–0c）。
+#
 # 檢查項：
+#   0a. 子代理再委派 → 擋（V2 不理會 config.toml 的 max_depth）
+#   0b. V2 的 spawn 沒寫 fork_turns: "none" → 擋（沒寫 = all：整段對話複製進子代理，reviewer 就不獨立了）
+#   0c. V2 的 message 可能是密文 → 改從讀得到的欄位（task_name／target）認 mode 與 feature-id；修正輪要先跑過 -SelfCheck
 #   1. handoff 長度 <= MaxChars（預設 1200）
 #   2. 單一 operation mode（不得同時出現多個 mode 宣告）
 #   3. 必填 meta：mode、feature-id
@@ -23,6 +29,7 @@
 # -SelfCheck（v4.30.0）：Codex 的 hooks 跑不起來的機器（組織政策只允許管理員部署的 hooks，見 sdlc.ps1 git-hooks），
 # orchestrator 在 spawn 前把同一份 handoff 從 stdin 交給這支。檢查完全一樣；差別只有兩件 hook 在叫時才做的事：
 # 修正輪的帳照記（不然 3c 永遠判不出來），放行時要說的話（修正輪 N／上限 M、更新通知）印在 stdout。
+# v5.7.0 起修正輪通過時另外留一張收據（bdd-docs/.cache/handoff/fix-{id}.json）：message 是密文時 hook 靠它知道這一輪查過了。
 #
 # 自 v4.0.0 起移除：tier 相關檢查、t0 零 spawn、discover 交付型 mode、
 # 單點紀錄 mode、subagent 預算上限、successor 額度繼承。
@@ -151,8 +158,20 @@ Write-HookHeartbeat $hookEvent 'handoff-lint'
 # Claude Code（2.1.330 實測）：委派是 Agent（舊版叫 Task），交回原本那個子代理是 SendMessage（訊息在 tool_input.message）。
 # SendMessage 跟 Codex 的 send_input 是同一件事：帶 `mode:` 就是一次 handoff，沒帶是追問。
 $isClaude    = $toolName -cin @('Agent', 'Task', 'SendMessage')
-$isSendInput = $toolName -match 'send_input' -or $toolName -ceq 'SendMessage'
-$verb = if ($toolName -ceq 'SendMessage') { 'SendMessage' } elseif ($isSendInput) { 'send_input' } elseif ($isClaude) { 'Agent' } else { 'spawn' }
+# Codex 多代理 V2 的工具。命名空間可以在 Codex 設定裡改（預設 collaboration），所以只認結尾；MCP 的 `mcp__slack__send_message` 不是委派。
+$isFollowupTask = $toolName -match 'followup_task$' -and $toolName -notmatch '^mcp__'
+$isSendMessage  = $toolName -cmatch 'send_message$' -and $toolName -notmatch '^mcp__'
+$isSendInput = $toolName -match 'send_input' -or $toolName -ceq 'SendMessage' -or $isFollowupTask -or $isSendMessage
+$verb = if ($toolName -ceq 'SendMessage') { 'SendMessage' } elseif ($isFollowupTask) { 'followup_task' } elseif ($isSendMessage) { 'send_message' } `
+        elseif ($isSendInput) { 'send_input' } elseif ($isClaude) { 'Agent' } else { 'spawn' }
+$toolInput = if ($doc -is [pscustomobject] -and $doc.PSObject.Properties['tool_input'] -and $doc.tool_input -is [pscustomobject]) { $doc.tool_input } else { $null }
+function Get-InputField([string]$name) {
+    if ($toolInput -and $toolInput.PSObject.Properties[$name] -and $toolInput.$name -is [string]) { return [string]$toolInput.$name }
+    return ''
+}
+# V1 的 spawn 沒有 task_name，V2 的必填 —— 命名空間被改掉時靠它認。
+$isV2Spawn = -not $isClaude -and -not $isSendInput -and $toolName -match 'spawn' -and ($toolName -match '^collaboration' -or (Get-InputField 'task_name'))
+$isV2      = $isV2Spawn -or $isFollowupTask -or $isSendMessage
 
 # ---- 修正輪上限：使用者在 sdlc.config.json 的 review.maxRounds 決定 ----
 # 由這支 hook **每次現讀**，不寫進 hooks.json：hook 指令一改，Codex 會把那條 hook 標成「改過、待重審」，
@@ -242,6 +261,108 @@ function Get-HandoffPrompt {
 
 $prompt = Get-HandoffPrompt -Raw $Payload
 
+# --- 0a. 子代理不得再委派 ---
+# V1 靠 config.toml 的 max_depth = 2（子代理拿不到 spawn 工具）；V2 不理會它，子代理的工具清單裡就有 spawn_agent。
+# 子代理裡的呼叫，payload 最上層帶 agent_id／agent_type；最上層對話的沒有。send_message 不會叫起新的一輪，不算委派。
+# Claude Code 那邊由子代理定義的 disallowedTools 擋。
+$isNested = -not $isClaude -and -not $isSendMessage -and $doc -is [pscustomobject] -and
+            [bool]($doc.PSObject.Properties['agent_id'] -or $doc.PSObject.Properties['agent_type'])
+
+# --- 0b. V2 的 spawn 一定要寫 fork_turns: "none" ---
+if ($isV2Spawn) {
+    $fork = (Get-InputField 'fork_turns').Trim()
+    if ($fork -ne 'none') {
+        $violations += [pscustomobject]@{
+            rule = 'fork-not-none'
+            detail = if ($fork) { "fork_turns=$fork：主對話的歷史會複製給子代理" } else { '沒寫 fork_turns，預設是 all：主對話整段歷史會複製給子代理' }
+            fix = 'spawn_agent 加 fork_turns: "none" 再送，其他欄位照舊'
+        }
+    }
+}
+
+# --- 0c. V2 的 message 是密文 ---
+# V2 把 message 標成加密欄位，hook 收到的可能是一整串 `gAAAAA…`（openai/codex#33284），也可能是明文 —— 兩種都要接得住。
+# 照明文去查密文的話，每一次合法的委派都會被 missing-mode 擋下，而且照訊息改也沒用。
+# 做法：把讀得到的欄位**還原成等價的 meta**，下面的檢查照同一條路走，不另寫一套規則。
+#   spawn：task_name = {mode}_{feature-id}（Codex 只收小寫、數字、底線；- 與 . 換成 _；同名用過就加 _2）
+#   修正輪：round、decision、stuck-approved 只在訊息裡 → 要先拿同一份跑過 -SelfCheck，這裡讀它留的收據（認 review.md 的雜湊，審核換一輪就失效）
+#   其他 followup_task：看不到內容，當成追問
+$KnownModes = @('analyze', 'survey', 'contract', 'architect', 'build', 'fix', 'spec', 'code')
+$opaque = $false
+function ConvertTo-TaskSlug([string]$s) { return ($s.ToLowerInvariant() -replace '[^a-z0-9]+', '_').Trim('_') }
+function Resolve-TaskName([string]$name) {
+    $r = [pscustomobject]@{ mode = $null; feature = $null; exists = $false }
+    $leaf = ($name.Trim().TrimEnd('/') -split '/')[-1]      # target 可以是 /root/build_x
+    $m = [regex]::Match($leaf, "^($($KnownModes -join '|'))_([a-z0-9_]+)$")
+    if (-not $m.Success) { return $r }
+    $r.mode = $m.Groups[1].Value
+    $slug = ConvertTo-TaskSlug $m.Groups[2].Value
+    if (-not $slug) { $r.mode = $null; return $r }
+    $r.feature = $slug
+    $best = ''
+    foreach ($d in @(Get-ChildItem -LiteralPath 'bdd-docs' -Directory -ErrorAction SilentlyContinue)) {
+        $s = ConvertTo-TaskSlug $d.Name
+        if ($s -and $s.Length -gt $best.Length -and ($slug -eq $s -or $slug -match "^$([regex]::Escape($s))_\d+$")) { $best = $s; $r.feature = $d.Name; $r.exists = $true }
+    }
+    return $r
+}
+function Get-ReviewState([string]$fid) {
+    $r = [pscustomobject]@{ fail = $false; hash = '' }
+    $p = "bdd-docs/$fid/review.md"
+    if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { return $r }
+    try {
+        $text = [IO.File]::ReadAllText((Resolve-Path -LiteralPath $p).Path)
+        $r.fail = $text -match '(?m)^\s*VERDICT\s*:\s*FAIL\b'
+        $r.hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($text)))
+    } catch { }
+    return $r
+}
+function Get-FixReceiptPath([string]$fid) { return "bdd-docs/.cache/handoff/fix-$(ConvertTo-TaskSlug $fid).json" }
+
+$v2Message = Get-InputField 'message'
+if ($isV2 -and $v2Message) { $prompt = $v2Message }
+if ($isV2 -and $prompt -match '^[A-Za-z0-9+/_=-]{60,}\s*$') {
+    $opaque = $true
+    $prompt = ''
+    $field = if ($isV2Spawn) { 'task_name' } else { 'target' }
+    $nameValue = Get-InputField $field
+    $task = Resolve-TaskName $nameValue
+    if ($isSendMessage) {
+        # 不會叫起新的一輪：沒有東西要查
+    } elseif (-not $task.mode) {
+        $violations += [pscustomobject]@{
+            rule = 'missing-mode'
+            detail = "Codex 把 message 加密了，hook 只看得到 $field「$nameValue」，認不出 mode 與 feature-id"
+            fix = if ($isV2Spawn) { 'task_name 改成 {mode}_{feature-id}（小寫、數字、底線；- 換成 _；同名用過就加 _2），例：build_cancel_order。訊息內容不用改' }
+                  else { 'target 用當初 spawn 的 task_name（{mode}_{feature-id}）。當初不是這樣取名 → 新 spawn 一個，task_name 照這個格式' }
+        }
+    } else {
+        $specPath = "bdd-docs/$($task.feature)/spec.md"
+        $review = if ($task.exists) { Get-ReviewState $task.feature } else { [pscustomobject]@{ fail = $false; hash = '' } }
+        $isFixRound = $task.mode -eq 'fix' -and $isV2Spawn -or ($isFollowupTask -and $task.mode -in @('build', 'fix') -and $review.fail)
+        if ($isFixRound) {
+            $meta = ''
+            try {
+                $receipt = Get-Content -LiteralPath (Get-FixReceiptPath $task.feature) -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json
+                if ([string]$receipt.review -ceq $review.hash) { $meta = [string]$receipt.meta }
+            } catch { }
+            if ($meta) { $prompt = $meta }
+            else {
+                $violations += [pscustomobject]@{
+                    rule = 'fix-needs-selfcheck'
+                    detail = "Codex 把 message 加密了，hook 看不到 $($task.feature) 這一輪的 round／decision"
+                    fix = '先把同一份 handoff 從 stdin 交給 pwsh -NoProfile -File .codex/scripts/handoff-lint.ps1 -SelfCheck（PowerShell：@''…''@ | pwsh …），通過後原樣再送一次。每一輪審核做一次就好'
+                }
+            }
+        } elseif ($isV2Spawn) {
+            $prompt = "mode: $($task.mode)`nfeature-id: $($task.feature)"
+            if (Test-Path -LiteralPath $specPath -PathType Leaf) { $prompt += "`nspec: $specPath" }
+        }
+    }
+}
+# 還原不出 meta 時上面已經有一條講得清楚的理由，下面「缺 mode」「缺 feature-id」不再重複一次。
+$metaKnownMissing = $opaque -and -not $prompt
+
 # --- 1. 長度 ---
 if ($prompt.Length -gt $MaxChars) {
     $violations += [pscustomobject]@{
@@ -266,10 +387,10 @@ if ($modes.Count -gt 1) {
 # --- 3. 必填 meta ---
 # 沒帶 mode 的 send_input 是追問或補資料，不是 handoff —— 不要求 mode／feature-id（長度與禁用 payload 照查）。
 $isFollowUp = $isSendInput -and $modes.Count -eq 0
-if ($modes.Count -eq 0 -and -not $isFollowUp) {
+if ($modes.Count -eq 0 -and -not $isFollowUp -and -not $metaKnownMissing) {
     $violations += [pscustomobject]@{ rule='missing-mode'; detail='no mode: field'; fix='meta 區塊補 mode' }
 }
-if (-not $isFollowUp -and $prompt -notmatch '(?im)^\s*[-*]?\s*feature-id\s*:\s*\S') {
+if (-not $isFollowUp -and -not $metaKnownMissing -and $prompt -notmatch '(?im)^\s*[-*]?\s*feature-id\s*:\s*\S') {
     $violations += [pscustomobject]@{
         rule = 'missing-feature-id'
         detail = 'no feature-id: field'
@@ -288,7 +409,7 @@ $anchorHit = @($modes | Where-Object { $_ -in $specAnchoredModes })
 if ($anchorHit.Count -gt 0 -and $prompt -notmatch '(?i)[\w.-]+/spec\.md') {
     $violations += [pscustomobject]@{
         rule = 'missing-spec-ref'
-        detail = "mode=$($anchorHit -join ',') 但 handoff 沒有 spec.md 路徑"
+        detail = if ($opaque) { "mode=$($anchorHit -join ',')，但 task_name 對不到有 spec.md 的 bdd-docs/{feature-id}/" } else { "mode=$($anchorHit -join ',') 但 handoff 沒有 spec.md 路徑" }
         fix = '先完成流程 ③ 定案並寫出 bdd-docs/{feature-id}/spec.md，再委派。不要讓子代理自己猜驗收條件'
     }
 }
@@ -396,7 +517,8 @@ $forbidden = @(
     @{ rule='full-operation-log';      pattern='(?s)##\s*log\.md.{2000,}' }
     @{ rule='long-test-output';        pattern='(?m)^\s*(Passed|Failed|Skipped)!?\s+-\s+Failed:.*(\r?\n.*){40,}' }
     @{ rule='connection-string';       pattern='(?i)(Server|Data Source)\s*=[^;]+;\s*(Initial Catalog|Database)\s*=' }
-    @{ rule='secret-literal';          pattern='(?i)\b(api[_-]?key|password|pwd|secret|bearer)\s*[:=]\s*["'']?[A-Za-z0-9_\-\.]{12,}' }
+    # 前面不用 \b：它把中文字算成單字的一部分，「密碼password: …」就抓不到（同 dlp-residual-scan）
+    @{ rule='secret-literal';          pattern='(?i)(?<![A-Za-z0-9_])(api[_-]?key|password|pwd|secret|bearer)\s*[:=]\s*["'']?[A-Za-z0-9_\-\.]{12,}' }
     @{ rule='dlp-mapping-table';       pattern='(?s)\{\{[A-Z_]+_\d+\}\}\s*(=>|->|:)\s*\S+' }
 )
 foreach ($f in $forbidden) {
@@ -460,6 +582,15 @@ if (-not $isSendInput -and -not $isClaude -and $doc -is [pscustomobject] -and $d
     } catch { }
 }
 
+# 子代理要的不是「把 handoff 補齊」，是不要委派 —— 其他理由一併列出來只會叫它去補欄位。
+if ($isNested) {
+    $violations = @([pscustomobject]@{
+        rule = 'nested-delegation'
+        detail = '子代理不得再委派'
+        fix = '自己把能做的做完；做不完就回 STATUS: partial 或 blocked，寫明還缺什麼、該由誰做，由主對話決定要不要另外委派'
+    })
+}
+
 # --- 輸出 ---
 if ($Json) {
     [pscustomobject]@{
@@ -468,6 +599,7 @@ if ($Json) {
         prompt_chars = $prompt.Length
         tool = $verb
         follow_up = $isFollowUp
+        message_opaque = $opaque
         modes = $modes
         round = $round
         max_review_rounds = $MaxReviewRounds
@@ -497,9 +629,26 @@ if ($ledgerPath -and $ledgerData -and ($hookEvent -or $SelfCheck) -and -not $Jso
     } catch { }
 }
 
+# -SelfCheck 通過的修正輪留一張收據：message 是密文時，hook 靠它知道這一輪的 round／decision／stuck-approved 查過了（0c）。
+# 只留那幾行 meta，不留摘要。hook 讀到之後照同一套規則再查一次，所以收據寫錯、上限改小都還擋得住。
+if ($SelfCheck -and -not $hookEvent -and -not $Json -and $modes -contains 'fix') {
+    try {
+        $rfid = if ($prompt -match '(?im)^\s*[-*]?\s*feature-id\s*:\s*([A-Za-z0-9][A-Za-z0-9._-]*)') { $Matches[1] } else { $null }
+        $rstate = if ($rfid) { Get-ReviewState $rfid } else { $null }
+        if ($rstate) {
+            $lines = @([regex]::Matches($prompt, '(?im)^\s*[-*]?\s*(?:mode|feature-id|round|stuck-approved|decision)\s*:.*$') | ForEach-Object { $_.Value.Trim() })
+            $lines += "spec: bdd-docs/$rfid/spec.md"
+            $rpath = Join-Path (Get-Location).Path (Get-FixReceiptPath $rfid)
+            [void][IO.Directory]::CreateDirectory((Split-Path $rpath -Parent))
+            [IO.File]::WriteAllText($rpath, ([ordered]@{ review = $rstate.hash; meta = ($lines -join "`n"); at = [DateTime]::UtcNow.ToString('o') } | ConvertTo-Json), [Text.UTF8Encoding]::new($false))
+        }
+    } catch { }
+}
+
 # --- 放行時要讓 orchestrator 知道的事（一個 additionalContext，不擋）---
 # 同一次輸出只能有一個 JSON 物件，所以修正輪、模型提示與更新通知收在一起、最後一次寫出。
 $contextLines = @()
+if ($opaque -and -not $isSendMessage) { $contextLines += '[handoff-lint] 訊息是密文：長度與禁用內容（密碼、連線字串、長輸出）這次沒查，由你自己把關。' }
 if ($modelNote) {
     [Console]::Error.WriteLine($modelNote)
     $contextLines += $modelNote

@@ -3203,7 +3203,7 @@ Describe-Suite 'sdlc git-hooks / 管理員不部署 managed hooks 時，commit �
         try {
             $t = New-GhProject 'gh-e2e' -WithScripts
             Assert-Equal 0 (Invoke-SdlcJson 'git-hooks' @{ Target = $t }).exit
-            New-SdlcFile (Join-Path $t 'bdd-docs/f/spec.md') "聯絡人：alice@example.com`n"
+            New-SdlcFile (Join-Path $t 'bdd-docs/f/spec.md') "聯絡人：alice@contoso.com`n"
             $null = & git -C $t add -A 2>&1
             $out = & git -C $t -c user.email=t@t -c user.name=t -c commit.gpgsign=false commit -q -m bad 2>&1
             Assert-True ($LASTEXITCODE -ne 0) "commit 沒被擋：$($out -join ' ')"
@@ -3314,10 +3314,10 @@ Describe-Suite 'sdlc lab / 在沙盒裡驗 Codex 這一側：有沒有叫、payl
             Assert-Equal 'resume' (Invoke-SdlcJson 'lab' @{ Target = $sb; CodexPath = 'C:\no-codex.exe' }).data.lab.action
 
             $tr = Join-Path $sb 'rollout.jsonl'; $tl = @()
-            Write-LabFile $sb 'bdd-docs/lab/dlp-apply.md' '聯絡人：lab.user@example.com'
-            $tl += Send-LabHook $sb 'PostToolUse' 'apply_patch' @{ command = (Get-LabPatch 'bdd-docs/lab/dlp-apply.md' '聯絡人：lab.user@example.com') } $LabPost $tr
-            Write-LabFile $sb 'bdd-docs/lab/dlp-shell.md' '聯絡人：lab.user@example.com'
-            $null = Send-LabHook $sb 'PostToolUse' 'shell' @{ command = "Set-Content -Path bdd-docs/lab/dlp-shell.md -Value '聯絡人：lab.user@example.com'" } @('dlp-gate') $tr
+            Write-LabFile $sb 'bdd-docs/lab/dlp-apply.md' '聯絡人：lab.user@contoso.com'
+            $tl += Send-LabHook $sb 'PostToolUse' 'apply_patch' @{ command = (Get-LabPatch 'bdd-docs/lab/dlp-apply.md' '聯絡人：lab.user@contoso.com') } $LabPost $tr
+            Write-LabFile $sb 'bdd-docs/lab/dlp-shell.md' '聯絡人：lab.user@contoso.com'
+            $null = Send-LabHook $sb 'PostToolUse' 'shell' @{ command = "Set-Content -Path bdd-docs/lab/dlp-shell.md -Value '聯絡人：lab.user@contoso.com'" } @('dlp-gate') $tr
             Write-LabFile $sb 'bdd-docs/lab/dlp-shell.md' '聯絡人：{{EMAIL_1}}'
             $null = Send-LabHook $sb 'PostToolUse' 'shell' @{ command = "Set-Content -Path bdd-docs/lab/dlp-shell.md -Value '聯絡人：{{EMAIL_1}}'" } @('dlp-gate') $tr
             Write-LabFile $sb 'src/lab-rule.txt' 'LAB_FORBIDDEN()'
@@ -3340,6 +3340,7 @@ Describe-Suite 'sdlc lab / 在沙盒裡驗 Codex 這一側：有沒有叫、payl
             Assert-Equal 'transcript' $byId['handoff'].delivered
             $spawnShape = @($j.data.lab.shape | Where-Object tool -eq 'spawn_agent')[0]
             Assert-Equal 'message' (@($spawnShape.toolInput) -join ',')
+            Assert-Equal 'plain' $j.data.lab.spawnMessage
             Assert-Equal 0 @($spawnShape.added).Count "跟 0.154.0 一樣的形狀卻報了多出的欄位：$(@($spawnShape.added) -join ',')"
 
             $j = Invoke-SdlcJson 'lab' @{ Target = $sb; Remove = $true }
@@ -3353,9 +3354,9 @@ Describe-Suite 'sdlc lab / 在沙盒裡驗 Codex 這一側：有沒有叫、payl
             $sb = Join-Path $SdlcRoot 'lab-bad'
             Remove-Item $sb -Recurse -Force -ErrorAction SilentlyContinue
             Assert-Equal 0 (Invoke-SdlcJson 'lab' @{ Target = $sb; CodexPath = 'C:\no-codex.exe' }).exit
-            Write-LabFile $sb 'bdd-docs/lab/dlp-apply.md' '聯絡人：lab.user@example.com'
-            $null = Send-LabHook $sb 'PostToolUse' 'apply_patch' @{ command = (Get-LabPatch 'bdd-docs/lab/dlp-apply.md' '聯絡人：lab.user@example.com') } @('dlp-gate') (Join-Path $sb 'none.jsonl')
-            Write-LabFile $sb 'bdd-docs/lab/dlp-shell.md' '聯絡人：lab.user@example.com'   # shell 寫了，hook 沒被叫（例如 matcher 不認得新的工具名）
+            Write-LabFile $sb 'bdd-docs/lab/dlp-apply.md' '聯絡人：lab.user@contoso.com'
+            $null = Send-LabHook $sb 'PostToolUse' 'apply_patch' @{ command = (Get-LabPatch 'bdd-docs/lab/dlp-apply.md' '聯絡人：lab.user@contoso.com') } @('dlp-gate') (Join-Path $sb 'none.jsonl')
+            Write-LabFile $sb 'bdd-docs/lab/dlp-shell.md' '聯絡人：lab.user@contoso.com'   # shell 寫了，hook 沒被叫（例如 matcher 不認得新的工具名）
             $j = Invoke-SdlcJson 'lab' @{ Target = $sb; Report = $true; CodexPath = 'C:\no-codex.exe' }
             Assert-Equal 2 $j.exit
             $byId = @{}; foreach ($s in $j.data.lab.scenarios) { $byId[$s.id] = $s.status }

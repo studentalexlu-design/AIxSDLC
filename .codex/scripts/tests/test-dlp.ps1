@@ -40,6 +40,39 @@ Describe-Suite 'dlp-residual-scan / 偵測' {
         Assert-Equal 0 $r.exit
     }
 
+    It-Should '保留給文件的網域與位址放行（範例資料不是個資）' {
+        # 以前擋：代理把核准過的 Gherkin 範例 email 改掉才過得了關（18 次實測裡，寫過範例 email 的 15 次有 14 次被改掉）。
+        foreach ($t in @('Email 是 amy@example.com', 'amy@EXAMPLE.org、bob@mail.example.net', 'a@shop.test b@x.invalid c@y.example', '來源 192.0.2.7、198.51.100.20、203.0.113.255')) {
+            $r = Invoke-Script $Scan -Params @{ InputText = $t }
+            Assert-Equal 0 $r.exit "「$t」被擋了：$($r.stdout)"
+        }
+    }
+
+    It-Should '長得像保留網域的真網域照擋；跟範例混在一起也抓得到' {
+        foreach ($t in @('a@example.com.tw', 'a@notexample.com', 'a@example.co', 'a@example.com.evil.net', '192.0.20.7', '203.0.11.35')) {
+            Assert-Equal 2 (Invoke-Script $Scan -Params @{ InputText = "x $t y" }).exit "$t 被當成範例放行了"
+        }
+        $j = (Invoke-Script $Scan -Params @{ InputText = "amy@example.com`nreal@contoso.com" }).stdout | ConvertFrom-Json
+        Assert-Equal 1 $j.residual_count
+        Assert-Equal 2 @($j.line_refs)[0]
+    }
+
+    It-Should '中文緊貼著也抓得到（中文寫作前後不加空格）' {
+        # .NET 的 \b 把中文字算成單字的一部分，5.6.1 以前這四類緊貼中文時全部漏掉。
+        foreach ($c in @(@('email', '信箱amy@contoso.com的'), @('ipv4', '主機10.1.2.3的'), @('tw_id', '身分證A123456789已建檔'), @('internal_host', '連到db01.corp的機器'))) {
+            $r = Invoke-Script $Scan -Params @{ InputText = $c[1] }
+            Assert-Equal 2 $r.exit "「$($c[1])」漏掉了"
+            Assert-Equal $c[0] @(($r.stdout | ConvertFrom-Json).categories)[0].type
+        }
+        Assert-Equal 0 (Invoke-Script $Scan -Params @{ InputText = '信箱amy@example.com的' }).exit '範例網域緊貼中文時反而被擋'
+    }
+
+    It-Should '英數字緊貼著的不算（邊界改寫沒有放寬英文上下文）' {
+        foreach ($t in @('XA1234567890', 'v10.1.2.3x', 'mydb01.corp', 'db01.corporate')) {
+            Assert-Equal 0 (Invoke-Script $Scan -Params @{ InputText = $t }).exit "$t 被誤判"
+        }
+    }
+
     It-Should '**絕不輸出命中的原始值**（安全契約）' {
         $secret = 'alice.wang@contoso.com'
         $r = Invoke-Script $Scan -Params @{ InputText = "負責人 $secret 已核准" }
@@ -90,6 +123,8 @@ Describe-Suite 'dlp-gate / PostToolUse 短路' {
             $r = Invoke-Script $Gate -Stdin "{`"tool_input`":{`"path`":`"$f`"}}"
             Assert-Equal 2 $r.exit
             Assert-Match 'Residual sensitive pattern' $r.stderr
+            Assert-Match '第 1 行 email：.*amy@example\.com' $r.stderr '擋下時沒講怎麼改 —— 代理會回頭去讀腳本'
+            Assert-True ($r.stderr -notmatch 'carol') '修法那幾行洩漏了原始值'
         } finally { Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue }
     }
 

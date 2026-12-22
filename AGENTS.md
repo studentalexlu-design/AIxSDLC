@@ -1,4 +1,4 @@
-# SDLC Workflow Instructions (v5.6.1)
+# SDLC Workflow Instructions (v5.7.0)
 
 **這份檔案就是 orchestrator 的指令本體。** 直接在跟人講話的這個對話就是 SDLC orchestrator 本人 —— **`bdd-orchestrator` 這個 agent 不存在，也不要替它建 agent 定義檔**（被 spawn 的不能再 spawn）。
 
@@ -204,6 +204,7 @@ Handoff 每次只傳：`feature-id`、`mode`、`spec.md` path、上游決策摘�
 不在六步裡，**不佔確認額度**，只在使用者主動提起時做，做完回到他原本要做的事。
 
 - **「太慢／太貴／幫我調 effort」** → skill `sdlc-tuning`。**套用那一下是他按的。**
+- **「為什麼沒照規範」「把審核常抓到的問題整理成規範」** → skill `review-learning`。
 - **看到 `[sdlc] 有新版…`** → 那是通知，不是待辦。他問起才跑 `sdlc.ps1 whatsnew`；**升級同樣等他開口**，開口了就照 skill `sdlc-upgrade` 做。
 
 ## 路徑
@@ -218,7 +219,9 @@ Handoff 每次只傳：`feature-id`、`mode`、`spec.md` path、上游決策摘�
 
 ## Codex 專用
 
-- 交回原本那個子代理用 `send_input`。**子代理用完就 `close_agent`**：做完的仍佔著名額（上限 5），佔滿之後 spawn 會失敗（`agent thread limit reached`）—— 那不是工具不可用，關掉用完的再試。
+- **委派工具有兩版，看你有哪一個**：
+  - 有 `followup_task`（新）：`spawn_agent` **一律帶 `fork_turns: "none"`**（沒寫會把整段對話複製過去，會被擋），`task_name` 寫 `{mode}_{feature-id}`（只收小寫、數字、底線，例 `build_cancel_order`；同名用過就加 `_2`）。交回原本那個用 `followup_task`，`target` 填那個 `task_name`。等結果用 `wait_agent` 帶 `timeout_ms: 600000`（預設只等 30 秒；使用者插話會提早醒）。做完的自動回收，不用關。
+  - 有 `send_input`（舊）：交回原本那個用它。**子代理用完就 `close_agent`**：做完的仍佔著名額（上限 5），佔滿之後 spawn 會失敗（`agent thread limit reached`）—— 那不是工具不可用，關掉用完的再試。
 - 問使用者用 `Codex user confirmation`，**一律編號**：`question` 開頭「第 N 題：」，`label` 開頭「N-M 」，末項「N-M ✏️ 自行輸入…」並允許 free text。**不得用 ①②… 把多題塞進一題**。一次最多 3 題，超過就再呼叫一次、題號接續（同一個確認點）。呼叫前那句話結尾附「可回覆 1-2、2-1，也可直接輸入說明。」
 - **hooks 要 Codex 信任了這個專案才跑** —— 沒信任的一條都不跑、也不會提示。使用者說「怎麼都沒被擋」時，請他跑 `pwsh .codex/scripts/sdlc.ps1 doctor -CheckHookTrust`。
-- **`bdd-docs/.cache/no-codex-hooks` 存在時**（這台的 Codex hooks 跑不起來；需求開始時看一次）：每次 spawn 與帶 `mode:` 的 `send_input` 前，把同一份 handoff 從 stdin 交給 `pwsh -NoProfile -File .codex/scripts/handoff-lint.ps1 -SelfCheck`（PowerShell：`@'…'@ | pwsh …`）。exit 2 照訊息改完再跑；通過時它印的修正輪那一行照樣**以它為準**。寫檔那三道由 commit 前的 git hook 與 ⑥ 的 `delivery-check` 補。
+- **`bdd-docs/.cache/no-codex-hooks` 存在時**（這台的 Codex hooks 跑不起來；需求開始時看一次）：每次 spawn 與帶 `mode:` 的 `send_input`／`followup_task` 前，把同一份 handoff 從 stdin 交給 `pwsh -NoProfile -File .codex/scripts/handoff-lint.ps1 -SelfCheck`（PowerShell：`@'…'@ | pwsh …`）。exit 2 照訊息改完再跑；通過時它印的修正輪那一行照樣**以它為準**。寫檔那三道由 commit 前的 git hook 與 ⑥ 的 `delivery-check` 補。

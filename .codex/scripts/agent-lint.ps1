@@ -541,8 +541,9 @@ if (Test-Path $HooksFile) {
         # 腳本 → 它必須攔得到的工具名稱（實測的 hook payload tool_name）。
         # send_input 在 Codex 0.162.1 的 tool_name 是命名空間直接黏在前面的 `multi_agent_v1send_input` —— 錨在開頭的寫法攔不到它；
         # 攔不到，修正輪交回原本那個 implementer 時，修正輪上限與禁用 payload 就都不檢查了。
+        # collaboration* 是多代理 V2（5.7.0；0.162.1 與 0.179.0 實測）：用哪一版由模型決定，所以兩版都要攔得到。
         $mustMatch = @{
-            'handoff-lint.ps1'   = @('spawn_agent', 'multi_agent_v1send_input')
+            'handoff-lint.ps1'   = @('spawn_agent', 'multi_agent_v1send_input', 'collaborationspawn_agent', 'collaborationfollowup_task', 'collaborationsend_message')
             'dlp-gate.ps1'       = @('apply_patch', 'Bash')
             'guideline-gate.ps1' = @('apply_patch', 'Bash')
             'build-check.ps1'    = @('apply_patch')

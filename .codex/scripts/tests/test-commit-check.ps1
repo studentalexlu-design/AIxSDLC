@@ -45,7 +45,7 @@ Describe-Suite 'commit-check / staged 的檔：該擋的擋、沒 stage 的不�
     It-Should 'bdd-docs/ 的檔有 email → exit 2（dlp-residual，列類別與行號、不列原文）' {
         New-CcProject
         try {
-            Write-CcFile 'bdd-docs/f/spec.md' "聯絡人：alice@example.com`n"
+            Write-CcFile 'bdd-docs/f/spec.md' "聯絡人：alice@contoso.com`n"
             Invoke-CcGit '.' @('add', '-A')
             $r = Invoke-Cc
             Assert-Equal 2 $r.exit "stdout: $($r.stdout) stderr: $($r.stderr)"

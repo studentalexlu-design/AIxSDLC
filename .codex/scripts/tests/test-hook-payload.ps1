@@ -776,7 +776,7 @@ Describe-Suite 'lab 紀錄 / 沙盒裡記下 Codex 實際怎麼叫 hook，結果
         $gate = (Resolve-Path $DlpGate).Path
         Push-Location $root
         try {
-            [IO.File]::WriteAllText((Join-Path $root 'bdd-docs/lab/a.md'), "聯絡人：lab.user@example.com`n")
+            [IO.File]::WriteAllText((Join-Path $root 'bdd-docs/lab/a.md'), "聯絡人：lab.user@contoso.com`n")
             $payload = New-CodexHookPayload -Command (New-CodexPatch -Add 'bdd-docs/lab/a.md')
             $r = Invoke-Script $gate -Stdin $payload
             Assert-Equal 2 $r.exit "lab 改變了結果：$($r.stderr)"

@@ -301,8 +301,12 @@ function Invoke-Script {
 #   apply_patch → tool_input = { command = "*** Begin Patch\n*** Add File: x\n...*** End Patch\n" }
 #   Bash        → tool_input = { command = "<shell 指令>" }
 #   spawn_agent → tool_input = { message = "<handoff>" }
+# 多代理 V2（0.162.1 的 gpt-5.6-sol 與 0.179.0 的 gpt-6.1-sol，2026-12-22 實測）：
+#   collaborationspawn_agent   → tool_input = { task_name, agent_type, fork_turns, message }（fork_turns 可省略）
+#   collaborationfollowup_task → tool_input = { target, message }（target = task_name，也可以是 /root/{task_name}）
+# 子代理裡的呼叫多 agent_id 與 agent_type（在 turn_id 後面）；最上層對話的沒有。
 function New-CodexHookPayload {
-    param([string]$Event = 'PostToolUse', [string]$Tool = 'apply_patch', [string]$Command, [hashtable]$ToolInput)
+    param([string]$Event = 'PostToolUse', [string]$Tool = 'apply_patch', [string]$Command, [hashtable]$ToolInput, [string]$AgentType)
     $toolInput = if ($ToolInput) { $ToolInput } else { @{ command = $Command } }
     $p = [ordered]@{
         session_id      = '00000000-0000-7000-8000-000000000000'
@@ -315,6 +319,7 @@ function New-CodexHookPayload {
         tool_name       = $Tool
         tool_input      = $toolInput
     }
+    if ($AgentType) { $p.Insert(2, 'agent_id', '00000000-0000-7000-8000-000000000002'); $p.Insert(3, 'agent_type', $AgentType) }
     if ($Event -eq 'PostToolUse') { $p['tool_response'] = '' }
     $p['tool_use_id'] = 'call_1'
     return ($p | ConvertTo-Json -Depth 6 -Compress)

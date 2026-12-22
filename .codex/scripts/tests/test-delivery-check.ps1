@@ -539,7 +539,7 @@ Describe-Suite 'delivery-check / [需決定] 與既有問題（4.32.0）' {
     It-Should 'known-issues.md 也跑殘留掃描' {
         New-DcProject
         try {
-            Write-DcFile 'bdd-docs/known-issues.md' "- 2026-11-20 cancel-order：src/A.cs:1 —— 通知寄給 alice@example.com 失敗`n"
+            Write-DcFile 'bdd-docs/known-issues.md' "- 2026-11-20 cancel-order：src/A.cs:1 —— 通知寄給 alice@contoso.com 失敗`n"
             $r = Invoke-Dc
             Assert-Equal 2 $r.exit
             Assert-True ('dlp-residual' -in $r.codes) 'known-issues.md 沒被掃'
@@ -603,7 +603,7 @@ Describe-Suite 'delivery-check / 架構：有 c2-containers.md 時核對 spec.md
         New-DcProject -spec ($DcSpecBody + "`n- 架構：api；ADR-0001`n" + $DcDelivery)
         Write-DcFile 'bdd-docs/architecture/c2-containers.md' $DcC2
         Write-DcFile 'bdd-docs/architecture/adr/0001-monolith.md' $DcAdr
-        Write-DcFile 'bdd-docs/architecture/system-brief.md' "# x`n- 聯絡窗口 alice@example.com`n"
+        Write-DcFile 'bdd-docs/architecture/system-brief.md' "# x`n- 聯絡窗口 alice@contoso.com`n"
         try {
             $r = Invoke-Dc
             Assert-Equal 2 $r.exit

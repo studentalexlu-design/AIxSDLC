@@ -246,6 +246,16 @@ $targets = @($Path | ForEach-Object { ConvertTo-RelPath $_ } |
              Sort-Object -Unique |
              Where-Object { (Test-Path -LiteralPath $_) -and -not (Get-Item -LiteralPath $_).PSIsContainer })
 
+# 擋下時一起給修法（v5.7.0）：以前只說「第幾行有哪一類」，實測 18 次裡有 10 次代理讀了這幾支腳本的原始碼，多半是被擋之後想知道怎麼改。
+$FixByCategory = [ordered]@{
+    'email'         = '範例資料 → 換成保留網域（amy@example.com）；真的信箱 → {{EMAIL_1}}'
+    'ipv4'          = '範例資料 → 192.0.2.1（文件用位址）；真的位址 → {{IP_1}}'
+    'tw_id'         = '{{TW_ID_1}}'
+    'connstring'    = '整段刪掉，不留脫敏版，只寫設定 key 的名稱'
+    'secret'        = '整段刪掉，不留脫敏版，只寫設定 key 的名稱'
+    'internal_host' = '{{HOST_1}}'
+}
+
 # 全部掃完才決定 exit —— 報第一個就停，同一次寫入的第二個檔要等下一輪才看得到。
 # 殘留掃描在同一個行程裡跑：它把 JSON 寫到管線、用 exit code 回報，接得起來。以前每個檔另起一個 pwsh，
 # 寫一次 spec.md 這支 gate 就要 3 秒多（一般 1.6 秒）—— 而 bdd-docs/ 是這支 gate 唯一會掃的地方。
@@ -262,6 +272,10 @@ foreach ($p in $targets) {
         # 單元素陣列攤平成一個物件，-Json 的讀者（extension）就收到 object 而不是 array。
         $cats = @(); $refs = @()
         if ($scan) { $cats = @($scan.categories); $refs = @($scan.line_refs) }
+        foreach ($c in $cats) {
+            if ($FixByCategory.Contains([string]$c.type)) { [Console]::Error.WriteLine("  - 第 $(@($c.lines) -join '、') 行 $($c.type)：$($FixByCategory[[string]$c.type])") }
+        }
+        [Console]::Error.WriteLine('  照上面改就會過，不用讀掃描腳本。改到 spec.md 已核准的 Gherkin 時，.feature 與測試用同一個值，並告訴使用者換了什麼。')
         $findings += [pscustomobject]@{ file = $p; categories = $cats; lines = $refs }
     }
 }

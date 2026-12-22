@@ -975,6 +975,16 @@ Describe-Suite 'agent-lint / 檢查 12：hooks.json 在 Codex 上真的擋得住
         } finally { Remove-Item $Scratch -Recurse -Force -ErrorAction SilentlyContinue }
     }
 
+    It-Should 'handoff-lint 的 matcher 攔不到 followup_task → 紅燈（V2 的修正輪就沒有上限了）' {
+        New-CleanScratch | Out-Null
+        New-ScratchHooks { param($h) $h.hooks.PreToolUse[0].matcher = '(?i)(subagent|spawn|send_input|^agent$|^task$)' }
+        try {
+            $r = Invoke-Lint
+            Assert-Equal 2 $r.exit
+            Assert-Match 'collaborationfollowup_task' $r.stderr
+        } finally { Remove-Item $Scratch -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
     It-Should '引用的腳本不存在 → 紅燈' {
         New-CleanScratch | Out-Null
         New-ScratchHooks { param($h)

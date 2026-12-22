@@ -1,4 +1,4 @@
-# Project-scoped Codex configuration for the SDLC workflow (v5.6.1).
+# Project-scoped Codex configuration for the SDLC workflow (v5.7.0).
 
 personality = "friendly"
 
@@ -15,5 +15,9 @@ hooks = true
 # definition and it occupies depth 2 itself, hits the cap, and Codex hands it no
 # `agent` tool — every delegation from ② onward silently becomes "tool not
 # available". `agent-lint.ps1` check 3 blocks that shape.
+#
+# Models on multi-agent V2 (tools named spawn_agent / followup_task) IGNORE max_depth:
+# subagents still get spawn_agent. There the no-fan-out rule is enforced by
+# handoff-lint (`nested-delegation`). max_threads still applies to both.
 max_threads = 5
 max_depth = 2

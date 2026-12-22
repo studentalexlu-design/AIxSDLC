@@ -53,13 +53,15 @@ function Read-StdinUtf8 {
 
 # --- 偵測模式（集中管理，可依專案調整）---------------------------------------
 # 每個模式只用於「偵測是否殘留」，不擷取或輸出原始命中值。
+# 邊界不用 \b：.NET 的 \b 把中文字也算成「單字的一部分」，`信箱amy@contoso.com的` 前後都不成邊界 —— 中文緊貼著的
+# email、IP、身分證字號、內網主機名全都抓不到（v5.7.0 修）。改成只看前後是不是英數字或底線，英文上下文的結果不變。
 $Patterns = [ordered]@{
-    'ipv4'       = '\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b'
-    'email'      = '\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b'
-    'tw_id'      = '\b[A-Z][12]\d{8}\b'
+    'ipv4'       = '(?<![A-Za-z0-9_])(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)(?![A-Za-z0-9_])'
+    'email'      = '(?<![A-Za-z0-9_])[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}(?![A-Za-z0-9_])'
+    'tw_id'      = '(?<![A-Za-z0-9_])[A-Z][12]\d{8}(?![A-Za-z0-9_])'
     'connstring' = '(?i)(server|data source|initial catalog|user id|uid|password|pwd)\s*='
     'secret'     = '(?i)(api[_-]?key|bearer\s+[A-Za-z0-9._\-]+|secret|access[_-]?token|token)\s*[:=]\s*\S+'
-    'internal_host' = '(?i)\b(srv|db|prod|stg|uat|internal)[-_]?\w*\.(local|corp|internal|lan)\b'
+    'internal_host' = '(?i)(?<![A-Za-z0-9_])(srv|db|prod|stg|uat|internal)[-_]?\w*\.(local|corp|internal|lan)(?![A-Za-z0-9_])'
 }
 
 # 誤報 allowlist（僅用於降低雜訊，仍不記錄原始值）。
@@ -68,6 +70,16 @@ $AllowList = @(
     '127.0.0.1',
     '255.255.255.255'
 )
+
+# 保留給文件與範例用的網域與位址：不可能是真的個資，任何類別的寫法都放行（v5.7.0）。
+#   email：RFC 2606／6761 的 example.com／.org／.net（含子網域）與 .example／.test／.invalid／.localhost 結尾
+#   ipv4 ：RFC 5737 的三段文件用位址
+# 以前這些也擋：代理把核准過的 Gherkin 範例 email 改掉才過得了關，還會先花一回合來讀這支腳本。
+# 錨在結尾 —— `a@example.com.tw`、`a@notexample.com` 是別人的網域，照擋。
+$ReservedForDocs = @{
+    'email' = '(?i)@(?:(?:[a-z0-9-]+\.)*example\.(?:com|org|net)|(?:[a-z0-9-]+\.)+(?:example|test|invalid|localhost))$'
+    'ipv4'  = '^(?:192\.0\.2|198\.51\.100|203\.0\.113)\.\d{1,3}$'
+}
 
 function Get-InputContent {
     if ($Path) {
@@ -109,6 +121,7 @@ try {
             $matches = $regex.Matches($lines[$i])
             foreach ($m in $matches) {
                 if ($AllowList -contains $m.Value) { continue }
+                if ($ReservedForDocs.ContainsKey($type) -and $m.Value -match $ReservedForDocs[$type]) { continue }
                 $count++
                 [void]$lineRefSet.Add($i + 1)
                 [void]$typeLines.Add($i + 1)
