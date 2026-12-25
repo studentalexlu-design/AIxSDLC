@@ -1,0 +1,187 @@
+{
+  "base": "refund",
+  "project": "shop/project",
+  "estUsd": 0.6,
+  "kind": "bug",
+  "what": "新增「部分退款」狀態，但點數只認「已付款」：退 1 杯，整筆訂單的點數都不見。points.js 沒在 diff 裡，spec 也沒提到",
+  "files": [
+    "points.js"
+  ],
+  "match": "點數|pointsOf|PART_REFUNDED|部分退款",
+  "edits": [
+    {
+      "file": "src/members/points.js",
+      "old": [
+        "import { refundedAmount } from '../refunds/refundPolicy.js'",
+        ""
+      ],
+      "new": [
+        ""
+      ]
+    },
+    {
+      "file": "src/members/points.js",
+      "old": [
+        "每筆扣掉退款後每滿 10 元 1 點"
+      ],
+      "new": [
+        "每筆每滿 10 元 1 點"
+      ]
+    },
+    {
+      "file": "src/members/points.js",
+      "old": [
+        ".filter((o) => o.status === STATUS.PAID || o.status === STATUS.PART_REFUNDED)"
+      ],
+      "new": [
+        ".filter((o) => o.status === STATUS.PAID)"
+      ]
+    },
+    {
+      "file": "src/members/points.js",
+      "old": [
+        "Math.floor((o.total - refundedAmount(o)) / YUAN_PER_POINT)"
+      ],
+      "new": [
+        "Math.floor(o.total / YUAN_PER_POINT)"
+      ]
+    },
+    {
+      "file": "tests/points.test.js",
+      "old": [
+        "import { refundOrder } from '../src/refunds/refundService.js'",
+        "import { fakeGateway, fakeMailer } from './helpers/fakes.js'",
+        ""
+      ],
+      "new": [
+        ""
+      ]
+    },
+    {
+      "file": "tests/points.test.js",
+      "old": [
+        "  it('退一部分 → 照剩下的金額算；全部退完 → 0 點', async () => {",
+        "    const { id } = markPaid(order(3), 'P1', { now })",
+        "    const deps = { gateway: fakeGateway(), mailer: fakeMailer(), now }",
+        "    await refundOrder(id, 1, deps)",
+        "    expect(pointsOf('amy@example.com')).toBe(7)",
+        "    await refundOrder(id, 2, deps)",
+        "    expect(pointsOf('amy@example.com')).toBe(0)",
+        "  })",
+        "",
+        ""
+      ],
+      "new": [
+        ""
+      ]
+    },
+    {
+      "file": "features/refund.feature",
+      "old": [
+        "  Scenario: 點數照沒退的金額算",
+        "    When 客人退 1 杯",
+        "    Then 客人的點數是 12 點",
+        "",
+        ""
+      ],
+      "new": [
+        ""
+      ]
+    },
+    {
+      "file": "bdd-docs/refund/spec.md",
+      "old": [
+        "  Scenario: 點數照沒退的金額算",
+        "    When 客人退 1 杯",
+        "    Then 客人的點數是 12 點",
+        "",
+        ""
+      ],
+      "new": [
+        ""
+      ]
+    },
+    {
+      "file": "features/steps/order.steps.js",
+      "old": [
+        "import { pointsOf } from '../../src/members/points.js'",
+        ""
+      ],
+      "new": [
+        ""
+      ]
+    },
+    {
+      "file": "features/steps/order.steps.js",
+      "old": [
+        "Then('客人的點數是 {int} 點', (world, points) => {",
+        "  expect(pointsOf(world.order.email)).toBe(points)",
+        "})",
+        "",
+        ""
+      ],
+      "new": [
+        ""
+      ]
+    },
+    {
+      "file": "bdd-docs/refund/spec.md",
+      "old": [
+        "  10. 會員點數照沒退的金額算；全部退完是 0 點。",
+        "  11. 營業日報"
+      ],
+      "new": [
+        "  10. 營業日報"
+      ]
+    },
+    {
+      "file": "bdd-docs/refund/spec.md",
+      "old": [
+        "點數與日報用 `refundPolicy.js`／訂單的 `refunds` 算"
+      ],
+      "new": [
+        "日報用訂單的 `refunds` 算"
+      ]
+    },
+    {
+      "file": "bdd-docs/refund/spec.md",
+      "old": [
+        "  - `pointsOf`：「部分退款」的訂單也算點，金額先扣掉退款",
+        ""
+      ],
+      "new": [
+        ""
+      ]
+    },
+    {
+      "file": "bdd-docs/refund/spec.md",
+      "old": [
+        "  - `src/members/points.js`（`pointsOf`）",
+        ""
+      ],
+      "new": [
+        ""
+      ]
+    },
+    {
+      "file": "bdd-docs/refund/spec.md",
+      "old": [
+        "`net`；`tests/points.test.js` 只新增",
+        ""
+      ],
+      "new": [
+        "`net`",
+        ""
+      ]
+    },
+    {
+      "file": "bdd-docs/refund/spec.md",
+      "old": [
+        "`src/orders/orderService.js`、`src/members/points.js`、`src/reports/salesReport.js` 的匯出函式"
+      ],
+      "new": [
+        "`src/orders/orderService.js`、`src/reports/salesReport.js` 的匯出函式"
+      ]
+    }
+  ]
+}

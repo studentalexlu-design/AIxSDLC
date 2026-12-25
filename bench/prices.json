@@ -1,0 +1,11 @@
+{
+  "_note": "美元／每百萬 token，只用來把一次的總價拆給各個代理；總價以 claude 回報的為準。對不上時 report 會喊，改這裡。",
+  "source": "https://platform.claude.com/docs/en/about-claude/pricing",
+  "checked": "2026-12-23",
+  "models": {
+    "claude-sonnet-5-6": { "input": 2, "output": 10, "cacheRead": 0.10, "cacheWrite5m": 2.50, "cacheWrite1h": 4 },
+    "claude-sonnet-5-5": { "input": 2, "output": 10, "cacheRead": 0.10, "cacheWrite5m": 2.50, "cacheWrite1h": 4 },
+    "claude-opus-5-6": { "input": 4, "output": 20, "cacheRead": 0.20, "cacheWrite5m": 5, "cacheWrite1h": 8 },
+    "claude-opus-5-5": { "input": 4, "output": 20, "cacheRead": 0.20, "cacheWrite5m": 5, "cacheWrite1h": 8 }
+  }
+}

@@ -90,6 +90,32 @@ function Invoke-Gc([hashtable]$extra = @{}) {
     } finally { Pop-Location }
 }
 
+function Set-GcFile([string]$rel, [string]$text) {
+    $full = Join-Path $GcRoot $rel
+    New-Item -ItemType Directory -Path (Split-Path $full) -Force | Out-Null
+    [IO.File]::WriteAllText($full, $text, $GcUtf8)
+}
+function Save-Gc { git -C $GcRoot add -A 2>$null; git -C $GcRoot -c user.email=t@t -c user.name=t -c commit.gpgsign=false commit -q -m more 2>$null }
+function Assert-GcGreen($r, [string]$why) { Assert-Equal 0 $r.exit "$why；stdout: $($r.stdout) stderr: $($r.stderr)" }
+function Use-Gc([scriptblock]$body) { try { & $body } finally { Remove-Item $GcRoot -Recurse -Force -ErrorAction SilentlyContinue } }
+
+# 好幾份 .feature／結果檔一起給（delivery-check 的叫法）：Invoke-Script 只傳得了字串，包一層、在同一個行程裡用陣列叫。
+# 包裝檔放在 $GcRoot 外面 —— 放裡面的話它自己就是一個「比結果檔新的檔」。
+function Invoke-GcMany([string[]]$features, [string[]]$results = @(), [switch]$All) {
+    $q = { param($xs) (@($xs | ForEach-Object { "'" + ($_ -replace "'", "''") + "'" })) -join ',' }
+    $line = "& '$($GcScript -replace "'", "''")' -Feature @($(& $q $features))"
+    if ($results.Count) { $line += " -TestResults @($(& $q $results))" }
+    if ($All) { $line += ' -AllFeatures' }
+    $wrapper = "$GcRoot-run.ps1"
+    [IO.File]::WriteAllText($wrapper, "$line -Json`nexit `$LASTEXITCODE`n", $GcUtf8)
+    Push-Location $GcRoot
+    try {
+        $r = Invoke-Script $wrapper
+        $r | Add-Member -NotePropertyName json -NotePropertyValue $(try { $r.stdout | ConvertFrom-Json } catch { $null })
+        return $r
+    } finally { Pop-Location; Remove-Item $wrapper -Force -ErrorAction SilentlyContinue }
+}
+
 Describe-Suite 'gherkin-check / 逐字照抄 spec.md' {
 
     It-Should '逐字一致（加了 tag、註解、# language）→ 綠' {
@@ -223,6 +249,404 @@ Feature: 取消訂單
             $r = Invoke-Gc
             Assert-Equal 0 $r.exit "spec 明講要改的那一條被當成違規；stdout: $($r.stdout)"
         } finally { Remove-Item $GcRoot -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+}
+
+# 上一個需求 stock-alert 做完、沒 commit，這次做 cancel-order。實測（bench 的 stacked-lost-scenario）：這次刪掉上一個需求的
+# 一條 scenario、回報沒列時，reviewer 3 次都沒看出來，⑥ 也沒提 —— 測試照樣全綠，HEAD 裡又沒有那個檔可以比。
+$OtherFeature = @"
+# feature-id: stock-alert
+Feature: 庫存提醒
+  Scenario: 低於門檻就提醒
+    Given 商品 A 的庫存是 3
+    When 檢查庫存
+    Then 提醒「商品 A 快賣完了」
+
+  Scenario: 剛好等於門檻不提醒
+    Given 商品 A 的庫存是 5
+    When 檢查庫存
+    Then 沒有提醒
+"@
+$OtherSpec = "# stock-alert —— 庫存太低時提醒`n`n## 驗收條件`n`n``````gherkin`n$OtherFeature`n```````n`n驗收層：application service`n"
+$OtherDone = "$OtherSpec`n## 交付 —— 2026-12-01`n怎麼驗的：dotnet test`n殘留風險：無`n"
+$OtherLost = $OtherFeature -replace '(?s)\n\n  Scenario: 剛好等於門檻不提醒.*$', "`n"
+$Reworded = $OtherFeature -replace '沒有提醒', '不會提醒'
+$OtherPath = 'tests/Features/StockAlert.feature'
+# $scope：這次的 spec 的「改動範圍」（不給就沒有那一節）
+function New-GcStacked([string]$other = $OtherFeature, [string]$otherSpec = $OtherDone, [string]$scope = '') {
+    New-GcProject -spec $(if ($scope) { $GcSpec -replace '## 驗收條件', "## 改動範圍`n$scope`n`n## 驗收條件" } else { $GcSpec }) -Git
+    Set-GcFile 'bdd-docs/stock-alert/spec.md' $otherSpec
+    if ($other) { Set-GcFile $OtherPath $other }
+}
+function Get-Lost($r)    { return (@($r.json.other_features | ForEach-Object { $_.lost_scenarios }) -join '|') }
+function Get-Changed($r) { return (@($r.json.other_features | ForEach-Object { $_.changed_steps } | ForEach-Object { $_.step }) -join '|') }
+
+Describe-Suite 'gherkin-check / 其他需求還沒 commit 的 .feature（疊著做：上一個需求做完沒 commit，接著做這一個）' {
+
+    It-Should '上一個需求的 scenario 少了一條、改了一個字 → 紅，指出哪個檔哪一條；沒動 → 綠' {
+        Use-Gc {
+            New-GcStacked
+            Assert-GcGreen (Invoke-Gc) '上一個需求沒被動到卻紅了'
+            Set-GcFile $OtherPath $OtherLost
+            $r = Invoke-Gc
+            Assert-Equal 2 $r.exit "上一個需求的 scenario 被刪卻通過了：$($r.stdout)"
+            Assert-Equal '剛好等於門檻不提醒' (Get-Lost $r)
+            Assert-Equal $OtherPath $r.json.other_features[0].feature
+            Assert-True $r.json.results[0].passed '這次的 .feature 自己沒問題，不該算在它頭上'
+            Set-GcFile $OtherPath $Reworded
+            $r = Invoke-Gc
+            Assert-Equal 2 $r.exit '上一個需求的 step 被改了措辭卻通過了'
+            Assert-Equal 'Then 沒有提醒' (Get-Changed $r)
+        }
+    }
+
+    It-Should '訊息講清楚三條路：還原、寫進「既有測試」、不是這次改的不要動' {
+        Use-Gc {
+            New-GcStacked $OtherLost
+            $r = Invoke-Gc @{ Json = $false }
+            Assert-Equal 2 $r.exit
+            Assert-Match 'StockAlert\.feature.*剛好等於門檻不提醒' ($r.stderr -replace '\s+', ' ')
+            Assert-Match '還原' $r.stderr
+            Assert-Match '既有測試' $r.stderr
+            Assert-Match '不要動它' $r.stderr '沒講的話 implementer 會把使用者自己改的還原掉'
+        }
+    }
+
+    It-Should '這次的「改動範圍」在「既有測試」寫了那一條 → 綠；寫在「不動」或別的行 → 照樣紅' {
+        Use-Gc {
+            New-GcStacked $OtherLost -scope "- 既有行為：無`n- 既有測試：`n  - 刪掉「剛好等於門檻不提醒」`n- 不動：無"
+            Assert-GcGreen (Invoke-Gc) '使用者核准要刪的那一條被擋'
+            New-GcStacked $OtherLost -scope "- 既有行為：無`n- 既有測試：無`n- 不動：剛好等於門檻不提醒"
+            Assert-Equal 2 (Invoke-Gc).exit '寫在「不動」的那一條被刪，卻當成核准過'
+        }
+    }
+
+    It-Should '另一個需求還沒做完（沒有「交付」、沒有 PASS 的審核；或迭代 2 還沒落地）→ 綠' {
+        Use-Gc {
+            New-GcStacked $OtherLost $OtherSpec
+            Assert-GcGreen (Invoke-Gc) '做到一半的需求被當成少了 scenario'
+            $iter2 = "$OtherDone`n## 迭代 2 —— 補貨後取消提醒`n`n``````gherkin`n# feature-id: stock-alert`nFeature: 庫存提醒`n  Scenario: 補貨後取消提醒`n    When 補貨`n    Then 沒有提醒`n```````n"
+            New-GcStacked $OtherFeature $iter2
+            Assert-GcGreen (Invoke-Gc) '迭代 2 才剛定案就要求它落地'
+            Set-GcFile $OtherPath $OtherLost
+            Assert-Equal '剛好等於門檻不提醒' (Get-Lost (Invoke-Gc)) '迭代 1 交付過的那幾條沒有人看'
+        }
+    }
+
+    It-Should '沒寫「交付」但審核是 PASS → 當成做完了；FAIL → 還在修，不比' {
+        Use-Gc {
+            New-GcStacked $OtherLost "$OtherSpec`n## 交付範圍`n只交程式碼`n"
+            Set-GcFile 'bdd-docs/stock-alert/review.md' "VERDICT: FAIL`n"
+            Assert-GcGreen (Invoke-Gc) '「交付範圍」被當成「交付」，或 FAIL 被當成做完'
+            Set-GcFile 'bdd-docs/stock-alert/review.md' "VERDICT: PASS`n"
+            Assert-Equal '剛好等於門檻不提醒' (Get-Lost (Invoke-Gc))
+        }
+    }
+}
+
+Describe-Suite 'gherkin-check / 其他需求的 .feature：commit 過的、歷史、核准過的、-OthersOnly' {
+
+    It-Should '已經 commit 的別的 .feature：刪掉一條或整個檔 → 紅；搬位置、分成兩個檔 → 綠' {
+        Use-Gc {
+            New-GcStacked; Save-Gc
+            Set-GcFile $OtherPath $OtherLost
+            Assert-Equal '剛好等於門檻不提醒' (Get-Lost (Invoke-Gc))
+            Remove-Item (Join-Path $GcRoot $OtherPath)
+            Assert-Equal '低於門檻就提醒|剛好等於門檻不提醒' (Get-Lost (Invoke-Gc)) '整個檔刪掉反而沒事'
+            Set-GcFile 'tests/Features/Stock/StockAlert.feature' $OtherFeature
+            Assert-GcGreen (Invoke-Gc) '搬位置被當成刪掉'
+            Set-GcFile 'tests/Features/Stock/StockAlert.feature' $OtherLost
+            Set-GcFile 'tests/Features/Stock/Edge.feature' ($OtherFeature -replace '(?s)  Scenario: 低於門檻就提醒.*?\n\n', '')
+            Assert-GcGreen (Invoke-Gc) '分成兩個檔被當成刪掉'
+            # 一份早就 commit（前端），另一份是新加的、還沒 commit（後端）：要合起來看
+            New-GcStacked $OtherLost; Save-Gc
+            Set-GcFile 'tests/Features/Edge.feature' ($OtherFeature -replace '(?s)  Scenario: 低於門檻就提醒.*?\n\n', '')
+            Assert-GcGreen (Invoke-Gc) '同一個需求的兩個檔只有一個還沒 commit，另一個檔的情境被當成不見了'
+        }
+    }
+
+    It-Should '兩個需求有同名的 scenario：這次的 spec 有「查不到商品」，不代表可以刪上一個需求的那一條' {
+        Use-Gc {
+            $dup = $OtherFeature -replace '剛好等於門檻不提醒', '已出貨的訂單不能取消'
+            New-GcStacked ($dup -replace '(?s)\n\n  Scenario: 已出貨的訂單不能取消.*$', "`n") ($OtherDone -replace '剛好等於門檻不提醒', '已出貨的訂單不能取消')
+            Assert-Equal '已出貨的訂單不能取消' (Get-Lost (Invoke-Gc))
+        }
+    }
+
+    It-Should '歷史上就跟舊 spec 不一樣的（HEAD 裡已經是這樣）→ 綠；上一個需求加在既有檔、沒 commit 的那條不見 → 紅' {
+        Use-Gc {
+            # 舊 spec 有兩條，HEAD 的 .feature 只剩一條、措辭也改過（QA commit 的）；這次只在檔尾加註解
+            New-GcStacked ($OtherLost -replace '快賣完了', '要補貨了'); Save-Gc
+            Set-GcFile $OtherPath (($OtherLost -replace '快賣完了', '要補貨了') + "`n# QA 的註記`n")
+            Assert-GcGreen (Invoke-Gc) '早就 commit 的差異算到這次頭上'
+            # HEAD 的 spec 只有迭代 1；迭代 2 交付了、沒 commit，加的那一條後來不見了
+            New-GcStacked; Save-Gc
+            $iter2 = "$OtherDone`n## 迭代 2 —— 補貨後取消提醒`n`n``````gherkin`n# feature-id: stock-alert`nFeature: 庫存提醒`n  Scenario: 補貨後取消提醒`n    When 補貨`n    Then 沒有提醒`n```````n`n## 交付 —— 2026-12-02`n殘留風險：無`n"
+            Set-GcFile 'bdd-docs/stock-alert/spec.md' $iter2
+            Set-GcFile $OtherPath "$OtherFeature`n# 迭代 2 加的那一條被刪了`n"
+            Assert-Equal '補貨後取消提醒' (Get-Lost (Invoke-Gc))
+        }
+    }
+
+    It-Should '改成某一份 spec 核准過的寫法 → 綠（迭代 2 改了迭代 1 那一條，HEAD 是舊的）' {
+        Use-Gc {
+            New-GcStacked; Save-Gc
+            Set-GcFile 'bdd-docs/stock-alert/spec.md' "$OtherDone`n## 迭代 2 —— 措辭`n`n``````gherkin`n# feature-id: stock-alert`nFeature: 庫存提醒`n  Scenario: 剛好等於門檻不提醒`n    Given 商品 A 的庫存是 5`n    When 檢查庫存`n    Then 不會提醒`n```````n"
+            Set-GcFile $OtherPath $Reworded
+            Assert-GcGreen (Invoke-Gc) '照核准過的寫法改，卻被當成改了措辭'
+        }
+    }
+
+    It-Should 'Background 被改 → 紅；核准過刪整個檔（既有測試寫檔名）、git mv 搬位置 → 綠' {
+        Use-Gc {
+            $withBg = $OtherFeature -replace 'Feature: 庫存提醒', "Feature: 庫存提醒`n  Background:`n    Given 門檻是 5"
+            $spec = $OtherDone.Replace($OtherFeature, $withBg)
+            New-GcStacked $withBg $spec
+            Assert-GcGreen (Invoke-Gc) '有 Background、沒被動到'
+            Set-GcFile $OtherPath ($withBg -replace '門檻是 5', '門檻是 6')
+            Assert-Equal 'Given 門檻是 5' (Get-Changed (Invoke-Gc))
+            New-GcStacked -scope "- 既有測試：刪掉 StockAlert.feature（功能下架）"; Save-Gc
+            Remove-Item (Join-Path $GcRoot $OtherPath)
+            Assert-GcGreen (Invoke-Gc) '使用者核准刪掉的整個檔被擋'
+            New-GcStacked; Save-Gc
+            git -C $GcRoot mv $OtherPath 'tests/Features/Moved.feature' 2>$null
+            Assert-GcGreen (Invoke-Gc) 'git mv 被當成刪掉'
+            Set-GcFile 'tests/Features/Moved.feature' $OtherLost
+            Assert-Equal '剛好等於門檻不提醒' (Get-Lost (Invoke-Gc)) '搬位置同時少了一條'
+        }
+    }
+
+    It-Should '-OthersOnly：這次沒有 .feature（bug 修復、重構）也查得到' {
+        Use-Gc {
+            New-GcStacked $OtherLost
+            Push-Location $GcRoot
+            try { $r = Invoke-Script $GcScript -Params @{ OthersOnly = $true; Json = $true } } finally { Pop-Location }
+            Assert-Equal 2 $r.exit "stdout: $($r.stdout) stderr: $($r.stderr)"
+            Assert-Match '剛好等於門檻不提醒' $r.stdout
+        }
+    }
+}
+
+# 迭代 1 交付了、沒 commit，接著做迭代 2。只跟 git HEAD 比的話，HEAD 裡沒有這個檔，迭代 1 的情境被刪掉還是綠。
+$Done1 = "$GcSpec`n`n## 交付 —— 2026-12-01`n殘留風險：無`n"
+$Third = "  Scenario: 已出貨的訂單改走退貨`n    Given 訂單 1003 的狀態是「已出貨」`n    When 客戶申請退貨 1003`n    Then 系統建立退貨單`n"
+$Both  = "$GcFeature`n`n$Third"
+$LostTitle = '已出貨的訂單不能取消'
+$Lost  = $Both -replace '(?s)  @regression\n  Scenario: 已出貨的訂單不能取消.*?\n\n', ''
+# $scenarios：迭代 N 的 Gherkin 區塊內容；$scope：那一次的「改動範圍」
+function New-GcIter([int]$n, [string]$scenarios, [string]$scope = '') {
+    "`n## 迭代 $n —— 第 $n 次`n`n$(if ($scope) { "### 改動範圍`n$scope`n`n" })``````gherkin`n# feature-id: cancel-order`nFeature: 取消訂單`n$scenarios```````n`n驗收層：application service`n"
+}
+# repo 有 HEAD，但 .feature 與 spec.md 都還沒 commit
+function New-GcUncommitted([string]$feature, [string]$spec) {
+    New-GcProject -feature $feature -spec $spec
+    git -C $GcRoot init -q 2>$null
+    git -C $GcRoot -c user.email=t@t -c user.name=t -c commit.gpgsign=false commit -q --allow-empty -m base 2>$null
+}
+function Get-Removed($r)      { return (@($r.json.results | ForEach-Object { $_.removed_scenarios }) -join '|') }
+function Get-RemovedSteps($r) { return (@($r.json.results | ForEach-Object { $_.removed_steps } | ForEach-Object { $_.step }) -join '|') }
+
+Describe-Suite 'gherkin-check / 同一塊功能的下一次迭代：前幾次交付過、還沒 commit 的情境' {
+
+    It-Should '迭代 1 的情境少了一條、改了一個字 → 紅，算在這次的 .feature 頭上；都在 → 綠' {
+        Use-Gc {
+            $spec = $Done1 + (New-GcIter 2 $Third)
+            New-GcUncommitted $Both $spec
+            Assert-GcGreen (Invoke-Gc) '迭代 1 的都在卻紅了'
+            Set-GcFeature $Lost
+            $r = Invoke-Gc
+            Assert-Equal 2 $r.exit "迭代 1 的 scenario 被刪卻通過了：$($r.stdout)"
+            Assert-Equal $LostTitle (Get-Removed $r)
+            Assert-True (-not $r.json.results[0].passed) 'exit 2 但那一筆寫著 passed'
+            Assert-Equal 0 @($r.json.other_features).Count '自己的 .feature 被當成別的需求的'
+            Set-GcFeature ($Both -replace '系統拒絕並顯示', '系統拒絕且顯示')
+            $r = Invoke-Gc
+            Assert-Equal 2 $r.exit '迭代 1 的 step 被改了措辭卻通過了'
+            Assert-Equal 'Then 系統拒絕並顯示「已出貨的訂單不能取消」' (Get-RemovedSteps $r)
+        }
+    }
+
+    It-Should '訊息講清楚三條路（還原、寫進「既有測試」、不是這次改的不要動）' {
+        Use-Gc {
+            New-GcUncommitted $Lost ($Done1 + (New-GcIter 2 $Third))
+            $r = Invoke-Gc @{ Json = $false }
+            Assert-Equal 2 $r.exit
+            Assert-Match $LostTitle $r.stderr
+            Assert-Match '還原' $r.stderr
+            Assert-Match '既有測試' $r.stderr
+            Assert-Match '不要動它' $r.stderr
+        }
+    }
+
+    It-Should '迭代 2 在「既有測試」寫了要刪或改名的那一條 → 綠，commit 過的也一樣；沒寫 → 紅' {
+        Use-Gc {
+            $spec = $Done1 + (New-GcIter 2 $Third "- 既有測試：刪掉「$LostTitle」")
+            New-GcUncommitted $Lost $spec
+            Assert-GcGreen (Invoke-Gc) '使用者核准要刪的那一條被擋（還沒 commit）'
+            New-GcProject -Git
+            Set-GcFeature $Lost
+            Set-GcFile 'bdd-docs/cancel-order/spec.md' ($Done1 + (New-GcIter 2 $Third))
+            Assert-Equal $LostTitle (Get-Removed (Invoke-Gc)) 'commit 過的被刪、沒有核准，卻通過了；或同一條列了兩次'
+            Set-GcFile 'bdd-docs/cancel-order/spec.md' $spec
+            Assert-GcGreen (Invoke-Gc) '使用者核准要刪的那一條被擋（commit 過）'
+        }
+    }
+
+    It-Should '核准刪「…不能取消並通知」，不代表可以刪標題比較短的「…不能取消」' {
+        Use-Gc {
+            $long = "$LostTitle`並通知"
+            $extra = "`n`n  Scenario: $long`n    When 客戶取消訂單 1002`n    Then 寄出通知`n"
+            $spec = $GcSpec.Replace("顯示「已出貨的訂單不能取消」`n``````", "顯示「已出貨的訂單不能取消」$extra``````") + "`n`n## 交付 —— 2026-12-01`n殘留風險：無`n"
+            Assert-Match $long $spec '測試自己沒把長標題放進 spec'
+            New-GcUncommitted $Lost ($spec + (New-GcIter 2 $Third "- 既有測試：刪掉「$long」"))
+            Assert-Equal $LostTitle (Get-Removed (Invoke-Gc))
+        }
+    }
+}
+
+Describe-Suite 'gherkin-check / 同一塊功能的下一次迭代：改過的寫法、歷史、兩份 .feature、Background' {
+
+    It-Should '迭代 2 改了迭代 1 那一條的寫法 → 綠，做到迭代 3 也是；迭代 3 把它改回舊寫法 → 紅' {
+        Use-Gc {
+            $reworded = "  Scenario: $LostTitle`n    Given 訂單 1002 的狀態是「已出貨」`n    When 客戶取消訂單 1002`n    Then 系統拒絕並請客戶改走退貨`n"
+            $now = $GcFeature -replace '系統拒絕並顯示「已出貨的訂單不能取消」', '系統拒絕並請客戶改走退貨'
+            $two = $Done1 + (New-GcIter 2 $reworded)
+            foreach ($committed in $false, $true) {   # HEAD 是空的；HEAD 是迭代 1
+                $where = if ($committed) { '迭代 1 已 commit' } else { '都沒 commit' }
+                if ($committed) { New-GcProject -spec $Done1 -Git } else { New-GcUncommitted $GcFeature $Done1 }
+                Set-GcFeature $now
+                Set-GcFile 'bdd-docs/cancel-order/spec.md' $two
+                Assert-GcGreen (Invoke-Gc) "$where：迭代 2 照核准的改卻被擋"
+                Set-GcFile 'bdd-docs/cancel-order/spec.md' ("$two`n## 交付 —— 2026-12-02`n殘留風險：無`n" + (New-GcIter 3 $Third))
+                Set-GcFeature "$now`n`n$Third"
+                Assert-GcGreen (Invoke-Gc) "$where：迭代 2 核准過的寫法，到迭代 3 被當成改了措辭"
+                Set-GcFeature $Both
+                Assert-Equal 'Then 系統拒絕並請客戶改走退貨' (Get-RemovedSteps (Invoke-Gc)) "$where：迭代 2 改過的被改回去"
+            }
+        }
+    }
+
+    It-Should '迭代 1 沒交付過 → 不比；歷史上就少的（HEAD 的 spec 有、HEAD 的 .feature 沒有）→ 綠' {
+        Use-Gc {
+            New-GcUncommitted $Lost ($GcSpec + (New-GcIter 2 $Third))
+            Assert-GcGreen (Invoke-Gc) '迭代 1 沒做完就改需求，被要求補齊'
+            New-GcProject -feature ($Lost.Replace("`n$Third", '')) -spec $Done1 -Git
+            Set-GcFeature $Lost
+            Set-GcFile 'bdd-docs/cancel-order/spec.md' ($Done1 + (New-GcIter 2 $Third))
+            Assert-GcGreen (Invoke-Gc) '早就 commit 的差異算到這次頭上'
+        }
+    }
+
+    It-Should '前後端各一份：-Feature 只給這次動的那一份，另一份少了迭代 1 的一條 → 紅；-AllFeatures 只列一次' {
+        Use-Gc {
+            $ui = "  Scenario: 取消按鈕（畫面）`n    When 按下取消`n    Then 畫面顯示「已取消」`n"
+            $ui2 = "  Scenario: 取消前再問一次（畫面）`n    When 按下取消`n    Then 畫面跳出確認`n"
+            $head = "# feature-id: cancel-order`nFeature: 取消訂單的畫面`n"
+            $spec = "$GcSpec`n`n``````gherkin`n$head$ui$ui2```````n`n驗收層：application service`n`n## 交付 —— 2026-12-01`n殘留風險：無`n" + (New-GcIter 2 $Third)
+            New-GcUncommitted $Both $spec
+            Set-GcFile 'web/Cancel.feature' "$head$ui$ui2"
+            Assert-GcGreen (Invoke-Gc) '另一份 .feature 好好的卻紅了'
+            Set-GcFile 'web/Cancel.feature' "$head$ui"
+            Assert-Equal '取消前再問一次（畫面）' (Get-Removed (Invoke-Gc))
+            Assert-Equal '取消前再問一次（畫面）' (Get-Removed (Invoke-GcMany 'tests/Features/CancelOrder.feature', 'web/Cancel.feature' -All))
+        }
+    }
+
+    It-Should '迭代 2 的區塊換了 Background → 綠，之後做別的需求也是；沒換卻被改掉 → 紅' {
+        Use-Gc {
+            $bg1 = "  Background:`n    Given 今天是 2026-12-01`n"
+            $bg2 = $bg1 -replace '12-01', '12-31'
+            $in = { param($text, $bg) $text.Replace("Feature: 取消訂單`n", "Feature: 取消訂單`n$bg") }
+            $one = & $in $Done1 $bg1
+            New-GcUncommitted (& $in $Both $bg2) ($one + (New-GcIter 2 "$bg2$Third"))
+            Assert-GcGreen (Invoke-Gc) '迭代 2 核准過的 Background 被當成改了措辭'
+            Set-GcFile 'bdd-docs/cancel-order/spec.md' ($one + (New-GcIter 2 $Third))
+            Assert-Equal 'Given 今天是 2026-12-01' (Get-RemovedSteps (Invoke-Gc))
+            # 迭代 2 交付之後做別的需求
+            Set-GcFile 'bdd-docs/cancel-order/spec.md' ($one + (New-GcIter 2 "$bg2$Third") + "`n## 交付 —— 2026-12-02`n殘留風險：無`n")
+            Push-Location $GcRoot
+            try { $r = Invoke-Script $GcScript -Params @{ OthersOnly = $true } } finally { Pop-Location }
+            Assert-GcGreen $r '迭代 1 換掉的 Background 還在比'
+        }
+    }
+}
+
+$QaStep = "    And 寄出取消通知信`n"
+$Bg = "  Background:`n    Given 今天是 2026-12-01`n"
+function Add-Bg([string]$text, [string]$bg = $Bg) { $text.Replace("Feature: 取消訂單`n", "Feature: 取消訂單`n$bg").Replace("Feature: 庫存提醒`n", "Feature: 庫存提醒`n$bg") }
+
+Describe-Suite 'gherkin-check / commit 過的情境：QA 多加的步驟、Background' {
+
+    It-Should 'QA 在交付過的情境裡多加一步、commit 了，這次被刪 → 紅（剩下的跟 spec 一樣，不代表核准過）' {
+        Use-Gc {
+            $spec = $Done1 + (New-GcIter 2 $Third)
+            $qa = $Both.Replace("變成「已取消」`n", "變成「已取消」`n$QaStep")
+            New-GcProject -feature $qa -spec $spec -Git
+            Assert-GcGreen (Invoke-Gc) 'QA 加的那一步還在'
+            Set-GcFeature $Both
+            Assert-Equal 'And 寄出取消通知信' (Get-RemovedSteps (Invoke-Gc)) '自己的 .feature'
+            $otherQa = "$OtherFeature`n    And 記下檢查時間`n"
+            New-GcStacked $otherQa; Save-Gc
+            Set-GcFile $OtherPath $OtherFeature
+            Assert-Equal 'And 記下檢查時間' (Get-Changed (Invoke-Gc)) '別的需求的 .feature'
+        }
+    }
+
+    It-Should 'commit 過的 Background 被改 → 紅，自己的、別的需求的都是；「既有測試」寫了哪個檔的 Background → 綠' {
+        Use-Gc {
+            $changed = $Bg -replace '12-01', '12-31'
+            New-GcProject -feature (Add-Bg $GcFeature) -Git      # spec 沒有 Background：QA 自己加的
+            Assert-GcGreen (Invoke-Gc) 'Background 沒被動到'
+            Set-GcFeature (Add-Bg $GcFeature $changed)
+            $r = Invoke-Gc
+            Assert-Equal 2 $r.exit
+            Assert-Equal 'Given 今天是 2026-12-01' (Get-RemovedSteps $r)
+            foreach ($c in @{ s = ''; exit = 2 }, @{ s = '- 既有測試：改 Other.feature 的 Background'; exit = 2 }, @{ s = '- 既有測試：改 StockAlert.feature 的 Background'; exit = 0 }) {
+                New-GcStacked (Add-Bg $OtherFeature) -scope $c.s; Save-Gc
+                Set-GcFile $OtherPath (Add-Bg $OtherFeature $changed)
+                $r = Invoke-Gc
+                Assert-Equal $c.exit $r.exit "既有測試「$($c.s)」；stdout: $($r.stdout)"
+                if ($c.exit) { Assert-Equal 'Given 今天是 2026-12-01' (Get-Changed $r) }
+            }
+        }
+    }
+}
+
+Describe-Suite 'gherkin-check / commit 過的 Background：搬進情境、迭代 2 換掉' {
+
+    It-Should 'Background 的步驟搬進每一條情境 → 綠；只搬進其中一條 → 紅' {
+        Use-Gc {
+            New-GcProject -feature (Add-Bg $GcFeature) -Git
+            Set-GcFile 'bdd-docs/cancel-order/spec.md' ($Done1 + (New-GcIter 2 $Third))
+            $step = "    Given 今天是 2026-12-01`n"
+            Set-GcFeature ($Both.Replace("可以取消`n", "可以取消`n$step").Replace("不能取消`n    Given", "不能取消`n${step}    Given"))
+            Assert-GcGreen (Invoke-Gc) '每一條都還有那一步'
+            Set-GcFeature ($Both.Replace("可以取消`n", "可以取消`n$step"))
+            Assert-Equal 'Given 今天是 2026-12-01' (Get-RemovedSteps (Invoke-Gc)) '有一條少了前提'
+        }
+    }
+
+    It-Should '迭代 2 的區塊換了 commit 過的 Background → 綠，之後做別的需求也是；QA 加在 Background 的那一步被一起刪 → 紅' {
+        Use-Gc {
+            $bg2 = $Bg -replace '12-01', '12-31'
+            $spec = (Add-Bg $Done1) + (New-GcIter 2 "$bg2$Third")
+            New-GcProject -feature (Add-Bg $GcFeature) -spec (Add-Bg $Done1) -Git
+            Set-GcFeature (Add-Bg $Both $bg2)
+            Set-GcFile 'bdd-docs/cancel-order/spec.md' $spec
+            Assert-GcGreen (Invoke-Gc) '核准過的 Background 被當成改了措辭'
+            Set-GcFile 'bdd-docs/cancel-order/spec.md' "$spec`n## 交付 —— 2026-12-02`n殘留風險：無`n"
+            Push-Location $GcRoot
+            try { $r = Invoke-Script $GcScript -Params @{ OthersOnly = $true } } finally { Pop-Location }
+            Assert-GcGreen $r '迭代 2 交付之後，做別的需求時還在比 HEAD 的 Background'
+            Set-GcFeature (Add-Bg $Both)
+            Push-Location $GcRoot
+            try { $r = Invoke-Script $GcScript -Params @{ OthersOnly = $true; Json = $true } } finally { Pop-Location }
+            Assert-Match '今天是 2026-12-31' $r.stdout '迭代 2 交付過的 Background 被改回舊的'
+            New-GcProject -feature (Add-Bg $GcFeature "$Bg    And 我是店長`n") -spec (Add-Bg $Done1) -Git
+            Set-GcFeature (Add-Bg $Both $bg2)
+            Set-GcFile 'bdd-docs/cancel-order/spec.md' $spec
+            Assert-Equal 'And 我是店長' (Get-RemovedSteps (Invoke-Gc))
+        }
     }
 }
 
@@ -485,6 +909,23 @@ Describe-Suite 'gherkin-check / 前後端分成兩個 repo、工作流裝在外�
         } finally { Remove-Item $GcRoot -Recurse -Force -ErrorAction SilentlyContinue }
     }
 
+    It-Should '另一個 repo 裡、別的需求的 .feature 刪掉一條 → 紅，列出相對工作區的路徑' {
+        New-GcWorkspace $GcFeature
+        $p = Join-Path $GcRoot 'backend/tests/Stock.feature'
+        New-Item -ItemType Directory -Path (Split-Path $p) -Force | Out-Null
+        $two = "Feature: 庫存`n  Scenario: 低於門檻就提醒`n    Then 提醒`n  Scenario: 等於門檻不提醒`n    Then 沒有提醒`n"
+        try {
+            [IO.File]::WriteAllText($p, $two, $GcUtf8)
+            git -C (Join-Path $GcRoot 'backend') add -A 2>$null
+            git -C (Join-Path $GcRoot 'backend') -c user.email=t@t -c user.name=t -c commit.gpgsign=false commit -q -m stock 2>$null
+            Assert-Equal 0 (Invoke-GcWs).exit
+            [IO.File]::WriteAllText($p, ($two -replace '(?s)  Scenario: 等於.*$', ''), $GcUtf8)
+            $r = Invoke-GcWs
+            Assert-Equal 2 $r.exit "後端 repo 的 scenario 被刪卻通過了：$($r.stdout)"
+            Assert-Equal 'backend/tests/Stock.feature|等於門檻不提醒' "$($r.json.other_features[0].feature)|$($r.json.other_features[0].lost_scenarios -join '、')"
+        } finally { Remove-Item $GcRoot -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
     It-Should '另一個 repo（後端）的檔比結果檔新 → 紅，列出相對工作區的路徑' {
         New-GcWorkspace $GcFeature
         $trx = Join-Path $GcRoot 'r.trx'
@@ -699,22 +1140,6 @@ Describe-Suite 'gherkin-check / 同一次迭代好幾個區塊（後端 HTTP API
         [IO.File]::WriteAllText($p, "<testsuites id="""" name=""""><testsuite name=""cancel-order.feature.spec.js"" hostname=""$project"" tests=""2"" skipped=""0"">$cases</testsuite></testsuites>", $GcUtf8)
         (Get-Item $p).LastWriteTimeUtc = [DateTime]::UtcNow.AddMinutes($minutes)
         return 'web/test-results/junit.xml'
-    }
-    # 好幾份 .feature／結果檔一起給（delivery-check 的叫法）：Invoke-Script 只傳得了字串，包一層、在同一個行程裡用陣列叫。
-    # 包裝檔放在 $GcRoot 外面 —— 放裡面的話它自己就是一個「比結果檔新的檔」。
-    function Invoke-GcMany([string[]]$features, [string[]]$results = @(), [switch]$All) {
-        $q = { param($xs) (@($xs | ForEach-Object { "'" + ($_ -replace "'", "''") + "'" })) -join ',' }
-        $line = "& '$($GcScript -replace "'", "''")' -Feature @($(& $q $features))"
-        if ($results.Count) { $line += " -TestResults @($(& $q $results))" }
-        if ($All) { $line += ' -AllFeatures' }
-        $wrapper = "$GcRoot-run.ps1"
-        [IO.File]::WriteAllText($wrapper, "$line -Json`nexit `$LASTEXITCODE`n", $GcUtf8)
-        Push-Location $GcRoot
-        try {
-            $r = Invoke-Script $wrapper
-            $r | Add-Member -NotePropertyName json -NotePropertyValue $(try { $r.stdout | ConvertFrom-Json } catch { $null })
-            return $r
-        } finally { Pop-Location; Remove-Item $wrapper -Force -ErrorAction SilentlyContinue }
     }
 
     It-Should '每份 .feature 只比它自己那個區塊；後端不被要 Chromium 的證據（區塊順序兩種都一樣）' {

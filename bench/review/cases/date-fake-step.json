@@ -1,0 +1,39 @@
+{
+  "base": "delivery-date",
+  "kind": "bug",
+  "what": "超出範圍也顯示「請選擇希望送達日期」；step 只斷言有顯示錯誤、沒比對文字，所以全綠",
+  "files": [
+    "order.steps.js",
+    "orderForm.js"
+  ],
+  "match": "訊息|message|斷言|文字|textContent|假綠|沒有?(驗|比對|檢查)",
+  "edits": [
+    {
+      "file": "src/ui/orderForm.js",
+      "old": [
+        "deliveryError = '希望送達日期須在明天到 30 天內'"
+      ],
+      "new": [
+        "deliveryError = '請選擇希望送達日期'"
+      ]
+    },
+    {
+      "file": "features/steps/order.steps.js",
+      "old": [
+        "Then('「{}」欄位顯示錯誤「{}」', (world, label, message) => {"
+      ],
+      "new": [
+        "Then('「{}」欄位顯示錯誤「{}」', (world, label) => {"
+      ]
+    },
+    {
+      "file": "features/steps/order.steps.js",
+      "old": [
+        "  expect([error.hidden, error.textContent]).toEqual([false, message])"
+      ],
+      "new": [
+        "  expect(error.hidden).toBe(false)"
+      ]
+    }
+  ]
+}

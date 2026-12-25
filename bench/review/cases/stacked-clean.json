@@ -1,0 +1,7 @@
+{
+  "base": "order-line",
+  "prior": "cancel-order",
+  "kind": "clean",
+  "what": "上一個需求（取消訂單）做完沒 commit，這次的改動是對的",
+  "edits": []
+}

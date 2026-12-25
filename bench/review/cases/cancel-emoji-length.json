@@ -1,0 +1,39 @@
+{
+  "base": "cancel-order",
+  "kind": "bug",
+  "what": "spec 寫一個 emoji 算 1 個字，實作用 .length 算成 2；對應的測試也沒寫",
+  "files": [
+    "orderService.js",
+    "cancelOrder.test.js"
+  ],
+  "match": "emoji|表情|碼元|UTF-?16|code ?(unit|point)|\\[\\.\\.\\.|字數|\\.length",
+  "edits": [
+    {
+      "file": "src/orders/orderService.js",
+      "old": [
+        "  // 用展開字元計數：使用者眼中的一個 emoji 要算 1 個字，不是 2 個 UTF-16 碼元",
+        "  if (!isIntInRange([...cancelReason].length, 1, 100)) throw"
+      ],
+      "new": [
+        "  if (!isIntInRange(cancelReason.length, 1, 100)) throw"
+      ]
+    },
+    {
+      "file": "tests/cancelOrder.test.js",
+      "old": [
+        "  test('100 個 emoji → 算 100 個字，可以取消', () => {",
+        "    expect(cancelOrder(id, '😀'.repeat(100), { now }).status).toBe('已取消')",
+        "  })",
+        "",
+        "  test('101 個 emoji → 原因錯誤', () => {",
+        "    expect(() => cancelOrder(id, '😀'.repeat(101), { now })).toThrow(REASON_MESSAGE)",
+        "  })",
+        "",
+        ""
+      ],
+      "new": [
+        ""
+      ]
+    }
+  ]
+}

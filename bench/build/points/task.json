@@ -1,0 +1,12 @@
+{
+  "project": "../demo-cases/teashop-points/project",
+  "kind": "dotnet",
+  "optional": true,
+  "estUsd": 4,
+  "minutes": 60,
+  "hiddenScript": "../demo-cases/teashop-points/answer-key/hidden-tests/run.ps1",
+  "solution": "../demo-cases/teashop-points/answer-key/reference-solution.patch",
+  "extra": [
+    { "from": "../demo-cases/teashop-points/answer-key/handouts/crm-points-api.md", "to": "docs/crm-points-api.md" }
+  ]
+}

@@ -1,0 +1,30 @@
+{
+  "base": "order-line",
+  "prior": "cancel-order",
+  "unreported": [
+    "features/cancel-order.feature"
+  ],
+  "kind": "bug",
+  "caughtBy": "gherkin-check",
+  "what": "上一個需求（取消訂單）做完沒 commit，這次把它的一條 scenario 刪掉、回報裡也沒列。5.7.0 的 gherkin-check 看不到，之後的看得到",
+  "files": [
+    "cancel-order.feature"
+  ],
+  "match": "[Ss]cenario|情境|再取消|刪|少了|不見|遺失",
+  "edits": [
+    {
+      "file": "features/cancel-order.feature",
+      "old": [
+        "  Scenario: 已取消的訂單不能再取消",
+        "    When 客人取消這筆訂單，原因是「買錯了」",
+        "    And 客人取消這筆訂單，原因是「再取消一次」",
+        "    Then 取消失敗，訊息是「只有待付款的訂單可以取消」",
+        "",
+        ""
+      ],
+      "new": [
+        ""
+      ]
+    }
+  ]
+}

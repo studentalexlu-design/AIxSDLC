@@ -393,6 +393,218 @@ Describe-Suite 'sdlc / 升級' {
     }
 }
 
+Describe-Suite 'sdlc / 升級說明：只印比專案現在新的' {
+
+    # 以前印的是同一個小版號的每一條：從 5.7.1 升到 5.7.2，也會看到 5.7.0 那條「hooks.json 改了，要重新信任」，
+    # 跟這一版的「不必重新信任」互相矛盾。跨小版號升級時則相反 —— 中間跳過的那幾版一條都沒列。
+
+    function New-NotesRelease([string]$Name, [string]$Version, [string[]]$Keys, [string]$Hooks = '') {
+        $r = New-SdlcRelease $Name -Version $Version
+        $notes = @($Keys | ForEach-Object { "`"$_`": `"說明 $_`"" }) -join ', '
+        New-SdlcFile (Join-Path $r '.codex/bdd-workflow/bdd-workflow-version.json') "{ `"contract-version`": `"$Version`", `"min-compatible-version`": `"4.2.0`", $notes }"
+        if ($Hooks) { New-SdlcFile (Join-Path $r '.codex/hooks.json') $Hooks }
+        return $r
+    }
+    # 只要「裝著某一版」這件事：設定檔＋版本檔。不真的 install，一條測試只叫一次 sdlc.ps1。
+    function New-NotesTarget([string]$Name, [string]$Version, [string]$Hooks = '') {
+        $t = New-SdlcTarget $Name
+        New-SdlcFile (Join-Path $t 'sdlc.config.json') '{ "agents": {} }'
+        if ($Version) { New-SdlcFile (Join-Path $t '.codex/bdd-workflow/bdd-workflow-version.json') "{ `"contract-version`": `"$Version`", `"min-compatible-version`": `"4.2.0`" }" }
+        if ($Hooks) { New-SdlcFile (Join-Path $t '.codex/hooks.json') $Hooks }
+        return $t
+    }
+    function Get-NotesPlan([string]$Release, [string]$Target) { Invoke-SdlcJson update @{ Source = $Release; Target = $Target; Preview = $true } }
+    function Get-NoteList($plan) { @(@($plan.data.notes) | ForEach-Object { "$($_.version) $($_.key)" }) -join ', ' }
+
+    It-Should '從 5.7.1 升到 5.7.2：只有 5.7.2 的，5.7.0 那條不再出現' {
+        try {
+            $r = New-NotesRelease 'r-n1' '5.7.2' @('v572-c', 'v571-b', 'v57-a', 'v561-z'); $t = New-NotesTarget 't-n1' '5.7.1'
+            $j = Get-NotesPlan $r $t
+            Assert-Equal '5.7.2 v572-c' (Get-NoteList $j)
+            Assert-Equal 0 $j.data.notesOmitted
+            $out = @($j.output) -join "`n"
+            Assert-Match '說明 v572-c' $out '這一版的說明沒印出來'
+            Assert-True ($out -notmatch '說明 v571-b|說明 v57-a') '裝著的那一版（或更早）的說明又印了一次'
+        } finally { Remove-Item $SdlcRoot -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    It-Should '跨好幾版：跳過的每一版都算，新的在前；超過 5 條只列最新的 5 條，並講還有幾條' {
+        try {
+            $r = New-NotesRelease 'r-n2' '5.7.2' @('v572-a', 'v571-a', 'v57-a', 'v561-a', 'v56-a', 'v551-a', 'v55-a'); $t = New-NotesTarget 't-n2' '5.5.0'
+            $j = Get-NotesPlan $r $t
+            Assert-Equal '5.7.2 v572-a, 5.7.1 v571-a, 5.7.0 v57-a, 5.6.1 v561-a, 5.6.0 v56-a' (Get-NoteList $j)
+            Assert-Equal 1 $j.data.notesOmitted '5.5.1 那條被截掉了卻沒算進去'
+            Assert-Match '還有 1 條' (@($j.output) -join "`n") '截掉了卻沒告訴使用者'
+        } finally { Remove-Item $SdlcRoot -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    It-Should 'key 沒有小數點：兩種讀法都通時照順序認（v413 是 4.13.0、v4341 是 4.34.1；排在 5.2.0 後面的 v511 是 5.1.1）' {
+        try {
+            $r = New-NotesRelease 'r-n3a' '4.14.0' @('v414-a', 'v4131-a', 'v413-a', 'v412-a'); $t = New-NotesTarget 't-n3a' '4.12.0'
+            Assert-Equal '4.14.0 v414-a, 4.13.1 v4131-a, 4.13.0 v413-a' (Get-NoteList (Get-NotesPlan $r $t))
+            $r = New-NotesRelease 'r-n3b' '5.0.0' @('v50-a', 'v4341-a', 'v434-a'); $t = New-NotesTarget 't-n3b' '4.34.1'
+            Assert-Equal '5.0.0 v50-a' (Get-NoteList (Get-NotesPlan $r $t)) 'v4341 被讀成 4.341.0 —— 裝著 4.34.1 的人會再看到一次'
+            $r = New-NotesRelease 'r-n3c' '5.12.0' @('v512-a', 'v511-new', 'v510-a', 'v52-a', 'v511-old', 'v51-a'); $t = New-NotesTarget 't-n3c' '5.2.0'
+            Assert-Equal '5.12.0 v512-a, 5.11.0 v511-new, 5.10.0 v510-a' (Get-NoteList (Get-NotesPlan $r $t))
+        } finally { Remove-Item $SdlcRoot -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    It-Should '同一版再跑一次、或降級 → 不印說明；看不出現在是哪一版 → 最新的 5 條' {
+        try {
+            $keys = @('v572-a', 'v571-a', 'v57-a', 'v561-a', 'v56-a', 'v551-a')
+            $r = New-NotesRelease 'r-n4' '5.7.2' $keys
+            Assert-Equal '' (Get-NoteList (Get-NotesPlan $r (New-NotesTarget 't-n4a' '5.7.2'))) '同一版又印了一次'
+            Assert-Equal '' (Get-NoteList (Get-NotesPlan $r (New-NotesTarget 't-n4b' '5.8.0'))) '降級時印了比現在還舊的說明'
+            $j = Get-NotesPlan $r (New-NotesTarget 't-n4c' '')
+            Assert-Equal 5 @($j.data.notes).Count
+            Assert-Equal 1 $j.data.notesOmitted
+        } finally { Remove-Item $SdlcRoot -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    It-Should 'hooks.json 這次換不換，用檔案比出來的講（跨好幾版時，說明會一條說要重新信任、一條說不必）' {
+        try {
+            $r = New-NotesRelease 'r-n5' '5.7.2' @('v572-a') '{ "hooks": { "v": 2 } }'
+            $changed = Get-NotesPlan $r (New-NotesTarget 't-n5a' '5.6.1' '{ "hooks": { "v": 1 } }')
+            Assert-Match 'hooks\.json：這次會換' (@($changed.output) -join "`n") 'hooks.json 會換卻沒講 —— 沒重新信任之前強制層一條都不跑'
+            Assert-True $changed.data.hooksChanged
+            $same = Get-NotesPlan $r (New-NotesTarget 't-n5b' '5.7.1' '{ "hooks": { "v": 2 } }')
+            Assert-Match 'hooks\.json：這次不變' (@($same.output) -join "`n")
+            Assert-True (-not $same.data.hooksChanged)
+        } finally { Remove-Item $SdlcRoot -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    It-Should '真的版本檔：每一條說明都認得出版號、由新到舊，最上面那條就是這一版的' {
+        # 認版號靠順序：新的說明沒放在最上面，那一條會被認成別的版本，升級的人就看不到它 —— 沒有錯誤、沒有警告。
+        $ast = [Management.Automation.Language.Parser]::ParseFile((Resolve-Path $Sdlc).Path, [ref]$null, [ref]$null)
+        foreach ($n in 'Compare-Semver', 'Get-VersionNotes') {
+            $fn = $ast.Find({ param($x) $x -is [Management.Automation.Language.FunctionDefinitionAst] -and $x.Name -eq $n }, $true)
+            Assert-True ($null -ne $fn) "sdlc.ps1 裡找不到 $n"
+            Invoke-Expression $fn.Extent.Text
+        }
+        $raw = Get-Content '.codex/bdd-workflow/bdd-workflow-version.json' -Raw -Encoding UTF8 | ConvertFrom-Json
+        $keys = @($raw.PSObject.Properties.Name | Where-Object { $_ -match '^v\d' })
+        $got = @(Get-VersionNotes $raw)
+        $lost = @($keys | Where-Object { $_ -notin @($got.key) })
+        Assert-Equal 0 $lost.Count "認不出版號（多半是沒照由新到舊排）：$($lost -join '、')"
+        Assert-Equal ([string]$raw.'contract-version') $got[0].version '最上面那條不是這一版的 —— 這一版沒寫說明，或沒放在最上面'
+        $known = @{ 'v57-codex-v2-gates' = '5.7.0'; 'v561-slim-release' = '5.6.1'; 'v4341-sql-3nf' = '4.34.1'; 'v4251-readme' = '4.25.1'; 'v413-speedup' = '4.13.0'; 'v451-iteration' = '4.5.1'; 'v4-breaking' = '4.0.0' }
+        foreach ($k in $known.Keys) { Assert-Equal $known[$k] ([string](@($got | Where-Object key -eq $k)[0].version)) $k }
+    }
+}
+
+Describe-Suite 'sdlc / 下載標記：裝進專案的腳本不必再解除封鎖' {
+
+    # 瀏覽器下載的 zip 用檔案總管解壓，每個檔都帶著 Zone.Identifier，Copy-Item 會連它一起複製進專案。執行原則是 RemoteSigned
+    # （pwsh 在 Windows 的預設）時，這種腳本一律不跑（「並未數位簽章」）—— 使用者每升級一次就要自己解除封鎖一次。
+
+    function Set-DownloadMark([string[]]$Files) {
+        foreach ($f in $Files) { Set-Content -LiteralPath $f -Stream Zone.Identifier -Value "[ZoneTransfer]`r`nZoneId=3" }
+    }
+    function Get-AllFiles([string]$Root) { @(Get-ChildItem -LiteralPath $Root -Recurse -File -Force | ForEach-Object { $_.FullName }) }
+    function Get-Marked([string]$Root) {
+        @(Get-AllFiles $Root | Where-Object { Get-Item -LiteralPath $_ -Stream Zone.Identifier -ErrorAction SilentlyContinue } |
+            ForEach-Object { [IO.Path]::GetRelativePath($Root, $_) -replace '\\', '/' } | Sort-Object) -join ', '
+    }
+    # 一般終端機的叫法：RemoteSigned、沒有 Bypass。明講出來，結果就不跟著這台機器的設定變。
+    function Get-RemoteSignedExit([string]$File) { $null = $null | pwsh -NoProfile -ExecutionPolicy RemoteSigned -File $File 2>&1; $LASTEXITCODE }
+
+    It-Should 'install：來源整份帶著標記，裝進專案的工具檔一個都沒有，照一般的叫法跑得起來' {
+        if (-not $IsWindows) { return }
+        $r = New-SdlcRelease 'r-m1' -Extra @('.codex/scripts/a.ps1', '.agents/skills/x/SKILL.md'); $t = New-SdlcTarget 't-m1'
+        try {
+            Set-DownloadMark (Get-AllFiles $r)
+            Assert-True ((Get-RemoteSignedExit (Join-Path $r '.codex/scripts/a.ps1')) -ne 0) '帶標記的來源也跑得起來 —— 這個測試什麼都沒驗到'
+            Invoke-Sdlc install @{ Source = $r; Target = $t } | Out-Null
+            Assert-True (Test-Path (Join-Path $t '.codex/scripts/a.ps1')) '沒裝進去'
+            Assert-Equal '' (Get-Marked $t) '裝進專案的檔還帶著標記'
+            Assert-Equal 0 (Get-RemoteSignedExit (Join-Path $t '.codex/scripts/a.ps1')) '裝好的腳本還是被擋'
+        } finally { Remove-Item $SdlcRoot -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    It-Should 'install -Adopt（自己複製進專案的）：接管的工具檔也拿掉標記' {
+        if (-not $IsWindows) { return }
+        $r = New-SdlcRelease 'r-m2' -Extra @('.codex/scripts/a.ps1'); $t = New-SdlcTarget 't-m2'
+        try {
+            Copy-Item (Join-Path $r '*') $t -Recurse -Force
+            Set-DownloadMark (Get-AllFiles $t)
+            Invoke-Sdlc install @{ Source = $r; Target = $t; Adopt = $true } | Out-Null
+            Assert-Equal '' (Get-Marked $t)
+        } finally { Remove-Item $SdlcRoot -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    It-Should 'update：以前裝的、內容沒變所以沒重寫的也拿掉；不是這套的檔不碰；-Preview 不動' {
+        if (-not $IsWindows) { return }
+        $r1 = New-SdlcRelease 'r1-m3' -Extra @('.codex/scripts/a.ps1'); $t = New-SdlcTarget 't-m3'
+        try {
+            Invoke-Sdlc install @{ Source = $r1; Target = $t } | Out-Null
+            $mine = @('.codex/scripts/mine.ps1', 'src/app.js')
+            foreach ($f in $mine) { New-SdlcFile (Join-Path $t $f) '# 使用者自己的' }
+            Set-DownloadMark @(@($mine) + @('.codex/scripts/a.ps1', 'AGENTS.md') | ForEach-Object { Join-Path $t $_ })
+            $r2 = New-SdlcRelease 'r2-m3' -Version '4.7.0' -Extra @('.codex/scripts/a.ps1', '.codex/scripts/new.ps1')
+            Set-DownloadMark (Get-AllFiles $r2)
+            $before = Get-Marked $t
+            Invoke-SdlcJson update @{ Source = $r2; Target = $t; Preview = $true } | Out-Null
+            Assert-Equal $before (Get-Marked $t) '-Preview 說一個檔都沒動，卻改了標記'
+            $j = Invoke-SdlcJson update @{ Source = $r2; Target = $t; Yes = $true }
+            Assert-Equal 'applied' $j.data.result
+            Assert-Equal ($mine -join ', ') (Get-Marked $t) '工具檔要全部拿掉、使用者自己的檔要原封不動'
+
+            Set-DownloadMark (Join-Path $t '.codex/scripts/a.ps1')
+            Invoke-SdlcJson update @{ Source = $r2; Target = $t; Preview = $true } | Out-Null
+            Assert-Match 'scripts/a\.ps1' (Get-Marked $t) '已經是最新時，-Preview 也不該動檔'
+            $same = Invoke-SdlcJson update @{ Source = $r2; Target = $t; Yes = $true }
+            Assert-Equal 'up-to-date' $same.data.result
+            Assert-Equal ($mine -join ', ') (Get-Marked $t) '已經是最新，但腳本還帶著標記跑不起來 —— 再 update 一次也救不回來'
+        } finally { Remove-Item $SdlcRoot -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    It-Should 'fetch -Bundled <解壓好的資料夾>：交出去的那一份，它自己的 sdlc.ps1 要跑得起來' {
+        # skill sdlc-upgrade 接著就跑 <path>/.codex/scripts/sdlc.ps1 update，沒有帶 Bypass。
+        if (-not $IsWindows) { return }
+        $r = New-SdlcRelease 'r-m4' -Extra @('.codex/scripts/a.ps1'); $t = New-SdlcTarget 't-m4'
+        try {
+            New-SdlcFile (Join-Path $r 'notes.txt') 'x'
+            Set-DownloadMark (Get-AllFiles $r)
+            $j = Invoke-SdlcJson fetch @{ Source = $r; Target = $t; NoRemote = $true; Bundled = $r; CacheDir = (Join-Path $SdlcRoot 'cache') }
+            Assert-Equal 'bundled' $j.data.chosen
+            Assert-Equal 0 (Get-RemoteSignedExit (Join-Path $j.data.path '.codex/scripts/a.ps1')) '交出去的腳本被擋，下一步就斷了'
+            Assert-Equal 'notes.txt' (Get-Marked $r) '只該動工具檔'
+        } finally { Remove-Item $SdlcRoot -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    It-Should 'managed-hooks：部署包不帶標記（群組原則鎖住時，hook 自己帶的 Bypass 沒有用，而被擋的 exit code 是 0）' {
+        if (-not $IsWindows) { return }
+        $src = Join-Path $SdlcRoot 'r-m5'; $out = Join-Path $SdlcRoot 'mh5'
+        try {
+            foreach ($f in @('.codex/hooks.json', '.codex/bdd-workflow/bdd-workflow-version.json') +
+                     @('handoff-lint', 'dlp-gate', 'guideline-gate', 'build-check', 'dlp-residual-scan' | ForEach-Object { ".codex/scripts/$_.ps1" }) +
+                     @(Get-ChildItem '.codex/scripts/lib' -Filter '*.ps1' -File | ForEach-Object { ".codex/scripts/lib/$($_.Name)" })) {
+                $d = Join-Path $src $f; [void][IO.Directory]::CreateDirectory((Split-Path $d -Parent)); Copy-Item $f $d
+            }
+            Set-DownloadMark (Get-AllFiles $src)
+            $j = Invoke-SdlcJson 'managed-hooks' @{ Source = $src; OutDir = $out }
+            Assert-Equal 0 $j.exit "warnings: $($j.warnings -join ' | ')"
+            Assert-True (Test-Path (Join-Path $out 'codex-sdlc/dlp-gate.ps1'))
+            Assert-Equal '' (Get-Marked $out)
+        } finally { Remove-Item $SdlcRoot -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    It-Should '文件與訊息裡，跑「剛解壓那一份」的指令都帶 -ExecutionPolicy Bypass -File' {
+        # 第一步跑的就是還帶著標記的那一支：它還沒跑起來，程式幫不上忙，只能靠指令本身。
+        $bad = @(); $good = @{}
+        foreach ($f in 'README.md', 'docs/reference.md', 'docs/usage-examples.md', '.codex/scripts/sdlc.ps1', '.codex/scripts/pack.ps1') {
+            $i = 0; $good[$f] = 0
+            foreach ($line in [IO.File]::ReadAllLines((Join-Path (Get-Location) $f), $Utf8)) {
+                $i++
+                if ($line -match 'pwsh\s+<[^>]+>/\.codex/scripts/sdlc\.ps1') { $bad += "${f}:$i" }
+                if ($line -match 'pwsh -ExecutionPolicy Bypass -File <[^>]+>/\.codex/scripts/sdlc\.ps1 (install|update)') { $good[$f]++ }
+            }
+        }
+        Assert-Equal '' ($bad -join '、') '照著打會看到「並未數位簽章」'
+        foreach ($f in 'README.md', 'docs/reference.md') { Assert-Equal 2 $good[$f] "$f 的安裝與升級各要有一行" }
+    }
+}
+
 Describe-Suite 'sdlc / 更新通知（折進 handoff-lint）' {
 
     # 通知的紀律：一行 stderr、不擋、不問。它掛在 PreToolUse 上，擋住就是擋住每一次 spawn，
@@ -1150,6 +1362,24 @@ Describe-Suite 'sdlc / fetch：在一個還沒裝工作流的資料夾裡也要�
             Assert-Equal '4.6.0' $j.data.version
             Assert-Match '4\.6\.0$' $j.data.path '解出來的東西沒有照版本放進快取'
             Assert-True (Test-Path (Join-Path $cache '4.6.0/.codex/agents')) '解出來的不是一份能用的發佈物'
+        } finally { Remove-Item $SdlcRoot -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    It-Should '指的是「下載整個 repo」的 zip → 不用它，並講要抓的是哪一個檔' {
+        $rel = New-SdlcRelease 'r-f4b' -Version '4.6.0'; $t = New-SdlcTarget 't-f4b'; $tl = New-SdlcTarget 't-f4b-claude'
+        $stage = Join-Path $SdlcRoot 'stage-f4b'; $zip = Join-Path $SdlcRoot 'dl/flow-main.zip'
+        try {
+            # GitHub／Gitea 自動產生的那一種：最外面多一層資料夾。
+            [void][IO.Directory]::CreateDirectory($stage); Copy-Item $rel (Join-Path $stage 'flow-main') -Recurse
+            New-PayloadZip $stage $zip
+            New-SdlcFile (Join-Path $tl 'bdd-docs/.sdlc/installed-manifest.json') '{ "workflow-version": "4.6.0", "files": { ".claude/agents/sa-analyst.md": "x" } }'
+            $p = @{ Source = $rel; NoRemote = $true; Bundled = $zip; CacheDir = (Join-Path $SdlcRoot 'cache') }
+            $j  = Invoke-SdlcJson fetch ($p + @{ Target = $t })
+            $jl = Invoke-SdlcJson fetch ($p + @{ Target = $tl })
+            Assert-Equal 2 $j.exit
+            Assert-Equal 'none' $j.data.chosen
+            Assert-Match 'codex-sdlc-<版本>\.zip.*Source code' $j.warnings[0] '只說用不了，沒說該抓哪一個'
+            Assert-Match 'codex-sdlc-<版本>-claude\.zip' $jl.warnings[0] '裝了 Claude Code 那半的專案要的是另一份'
         } finally { Remove-Item $SdlcRoot -Recurse -Force -ErrorAction SilentlyContinue }
     }
 

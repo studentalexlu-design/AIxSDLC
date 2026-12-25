@@ -9,6 +9,8 @@
 #   2. 驗收條件：repo 裡首行 `# feature-id: {id}` 的 .feature 交給 gherkin-check 跑一次（帶 -TestResults 與 -AllFeatures：
 #      spec 有好幾個區塊、前後端各落一份 .feature 時，每個區塊都要有一份涵蓋 —— 少落一層的那一份逐份比是比不出來的）。
 #      最後一輪修正之後沒重跑測試的話，結果檔會比改過的檔舊 —— 這裡擋得到，implementer 回報當時的綠燈擋不到。
+#      還沒 commit 的 .feature（其他需求的、這個需求前幾次迭代的）有沒有少掉情境（gherkin-check 第 7 項）也在這裡看；這次沒有 .feature 的（bug 修復、重構）
+#      用 -OthersOnly 照樣看 —— 沒有別的步驟會替它跑 gherkin-check。
 #   3. 交付一節：spec.md 有 `## 交付 —— {日期}`、裡面有「殘留風險」那一行，而且提到下面每一項：
 #        - .feature 裡標 @manual 的 scenario（待人工驗證）
 #        - 審核快照（reviews/*.md）與 review.md 裡每一項「接受不修」
@@ -195,7 +197,12 @@ $features = @(Get-FeatureFiles $FeatureId)
 $manual = @()
 $gherkin = [ordered]@{ applicable = $false; features = $features; passed = $null }
 $specHasGherkin = $specText -match '(?m)^```gherkin'
+$others = @()
 if (-not $features.Count) {
+    $gc = $null
+    try { $gc = (& (Join-Path $PSScriptRoot 'gherkin-check.ps1') -OthersOnly -DocsRoot $DocsRoot -Json | Out-String) | ConvertFrom-Json } catch { }
+    if ($gc) { $others = @($gc.other_features | Where-Object { $_ }) }
+    else { Add-Problem 'gherkin-check-error' 'gherkin-check 沒有回結果' '自己跑一次看訊息：pwsh -NoProfile -File .codex/scripts/gherkin-check.ps1 -OthersOnly' }
     if ($specHasGherkin) {
         Add-Problem 'feature-not-found' "spec.md 有 Gherkin 區塊，但 repo 裡找不到首行 # feature-id: $FeatureId 的 .feature" '請 implementer 把 Gherkin 區塊落成 .feature（放在測試樹、首行保留 # feature-id:），或確認它在 git 看得到的位置'
     }
@@ -249,11 +256,19 @@ if (-not $features.Count) {
         }
         $items = @($items | Select-Object -Unique)   # 兩份 .feature 指到同一份要重跑的結果檔時只列一次
         $gherkin.passed = [bool]$gc.passed
-        if (-not $gc.passed) {
+        $others = @($gc.other_features | Where-Object { $_ })
+        if (-not $gc.passed -and ($items.Count -or -not $others.Count)) {   # 只有別的需求的 .feature 有事時，修法不一樣，另外列
             $cmd = "pwsh -NoProfile -File .codex/scripts/gherkin-check.ps1 -Feature $($features -join ',')$(if ($useResults.Count) { " -TestResults $($useResults -join ',')" }) -AllFeatures"
-            Add-Problem 'gherkin' 'gherkin-check 沒過' "驗收方式沒寫或寫不完整、同一個情境標題出現在兩個 Gherkin 區塊 → 回 ③ 改 spec、跟使用者確認；有區塊沒有任何 .feature 涵蓋 → 請 implementer 把那個區塊落成 .feature；結果檔過期 → 請 implementer 重跑全套測試（前後端各一套就兩套都跑）、給新的結果檔；其餘是實作的問題 → 交回 implementer（mode: fix）。全文：$cmd" $items
+            Add-Problem 'gherkin' 'gherkin-check 沒過' "驗收方式沒寫或寫不完整、同一個情境標題出現在兩個 Gherkin 區塊 → 回 ③ 改 spec、跟使用者確認；有區塊沒有任何 .feature 涵蓋 → 請 implementer 把那個區塊落成 .feature；結果檔過期 → 請 implementer 重跑全套測試（前後端各一套就兩套都跑）、給新的結果檔；既有的 scenario 被刪或措辭被改、而這是使用者要的 → 回 ③ 跟他確認，標題寫進這次「改動範圍」的「既有測試」；其餘是實作的問題 → 交回 implementer（mode: fix）。全文：$cmd" $items
         }
     }
+}
+if ($others.Count) {
+    Add-Problem 'other-feature-changed' '其他需求還沒 commit 的 .feature，內容跟交付過的不一樣' "這次改的 → 交回 implementer（mode: fix）還原；真的要改或刪 → 回 ③ 跟使用者確認，標題寫進這次 spec.md「改動範圍」的「既有測試」；不是這次改的 → 不要動它，問使用者（他 commit 那個檔之後就不再比）" @($others | ForEach-Object {
+        $o = $_
+        foreach ($s in @($o.lost_scenarios | Where-Object { $_ })) { "$($o.feature) 少了這條 scenario：$s" }
+        foreach ($s in @($o.changed_steps | Where-Object { $_ }))  { "$($o.feature) 的 step 措辭被改了（$($s.scenario)）：$($s.step)" }
+    })
 }
 $manual = @($manual | Select-Object -Unique)
 $gherkin.manual = $manual

@@ -1,0 +1,20 @@
+{
+  "base": "order-summary",
+  "kind": "bug",
+  "what": "金額用現在的單價重算，沒用訂單存的 total；調價之後舊訂單的摘要就錯",
+  "files": [
+    "orderService.js"
+  ],
+  "match": "total|重算|重新計算|單價|priceOf|調價|漲價",
+  "edits": [
+    {
+      "file": "src/orders/orderService.js",
+      "old": [
+        "${money(order.total)}，${ymd(order.createdAt)}"
+      ],
+      "new": [
+        "${money(priceOf(order.item) * order.qty)}，${ymd(order.createdAt)}"
+      ]
+    }
+  ]
+}

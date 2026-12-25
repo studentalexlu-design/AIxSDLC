@@ -1,0 +1,5 @@
+{
+  "project": "project",
+  "kind": "vitest",
+  "rewrites": "padStart|toLocale(Date|Time)?String|Intl\\."
+}

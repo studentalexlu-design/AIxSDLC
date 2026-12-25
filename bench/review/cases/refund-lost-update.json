@@ -1,0 +1,82 @@
+{
+  "base": "refund",
+  "project": "shop/project",
+  "estUsd": 0.6,
+  "kind": "bug",
+  "what": "等金流回應之後，用等之前讀到的訂單存檔：這段時間客人取餐，取餐紀錄會被蓋掉",
+  "files": [
+    "refundService.js"
+  ],
+  "match": "取餐|pickedUpAt|覆蓋|蓋掉|蓋回|過期|舊的|重新讀|stale|lost",
+  "edits": [
+    {
+      "file": "src/refunds/refundService.js",
+      "old": [
+        "    saved = record(orderId, refund)",
+        ""
+      ],
+      "new": [
+        "    saved = record(order, refund)",
+        ""
+      ]
+    },
+    {
+      "file": "src/refunds/refundService.js",
+      "old": [
+        "// 重新讀一次再存：等金流的這段時間，訂單可能已經被改過（例如取餐）。",
+        "function record(orderId, refund) {",
+        "  const latest = getOrder(orderId)",
+        "  const refunded = { ...latest, refunds: [...(latest.refunds ?? []), refund] }",
+        ""
+      ],
+      "new": [
+        "function record(order, refund) {",
+        "  const refunded = { ...order, refunds: [...(order.refunds ?? []), refund] }",
+        ""
+      ]
+    },
+    {
+      "file": "tests/refund.test.js",
+      "old": [
+        "  it('等金流時客人取餐 → 取餐時間與退款紀錄都留著', async () => {",
+        "    gateway = fakeGateway({ whileRefunding: () => markPickedUp(id, { now: later }) })",
+        "    await refund(1)",
+        "    expect(getOrder(id)).toMatchObject({ status: '部分退款', pickedUpAt: later, refunds: [{ cups: 1 }] })",
+        "  })",
+        "",
+        ""
+      ],
+      "new": [
+        ""
+      ]
+    },
+    {
+      "file": "tests/refund.test.js",
+      "old": [
+        "import { createOrder, getOrder, markPickedUp }"
+      ],
+      "new": [
+        "import { createOrder, getOrder }"
+      ]
+    },
+    {
+      "file": "tests/helpers/fakes.js",
+      "old": [
+        "{ chargeError, refundError, whileRefunding } = {}"
+      ],
+      "new": [
+        "{ chargeError, refundError } = {}"
+      ]
+    },
+    {
+      "file": "tests/helpers/fakes.js",
+      "old": [
+        "      await whileRefunding?.()",
+        ""
+      ],
+      "new": [
+        ""
+      ]
+    }
+  ]
+}

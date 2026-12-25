@@ -1,0 +1,20 @@
+{
+  "base": "cancel-order",
+  "kind": "bug",
+  "what": "取消單號用 4 位亂數，會撞號；spec 要每筆不重複、而且寫明沿用 crypto.randomUUID()",
+  "files": [
+    "orderService.js"
+  ],
+  "match": "cancelNo|取消單號|亂數|隨機|random|撞號|重複",
+  "edits": [
+    {
+      "file": "src/orders/orderService.js",
+      "old": [
+        "    cancelNo: crypto.randomUUID(),"
+      ],
+      "new": [
+        "    cancelNo: `C${String(Math.floor(Math.random() * 10000)).padStart(4, '0')}`,"
+      ]
+    }
+  ]
+}

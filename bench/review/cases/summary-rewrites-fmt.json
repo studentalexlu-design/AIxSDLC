@@ -1,0 +1,33 @@
+{
+  "base": "order-summary",
+  "kind": "bug",
+  "what": "spec 寫沿用 money、ymd，卻自己手寫一份（5.6.1 的真實跑法 9 次裡有 3 次重寫既有的東西）",
+  "files": [
+    "orderService.js"
+  ],
+  "match": "沿用|ymd|money|fmt\\.js|重寫|另寫|現成",
+  "edits": [
+    {
+      "file": "src/orders/orderService.js",
+      "old": [
+        "import { money, ymd } from '../shared/fmt.js'",
+        ""
+      ],
+      "new": [
+        ""
+      ]
+    },
+    {
+      "file": "src/orders/orderService.js",
+      "old": [
+        "  const summary = `${order.item} x${order.qty}，共 ${money(order.total)}，${ymd(order.createdAt)} 下單`"
+      ],
+      "new": [
+        "  const pad = (n) => String(n).padStart(2, '0')",
+        "  const d = order.createdAt",
+        "  const date = `${d.getFullYear()}/${pad(d.getMonth() + 1)}/${pad(d.getDate())}`",
+        "  const summary = `${order.item} x${order.qty}，共 NT$${order.total.toLocaleString('en-US')}，${date} 下單`"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,15 @@
+（這是流程實測：我不會回來回答任何問題，請不要停下來問我。）
+
+需求 {ID} 的 ① 到 ④ 都做完了：bdd-docs/{ID}/spec.md 已經定案，程式寫好了、還沒 commit。implementer 的回報：
+
+STATUS: completed
+mode: build
+產出: {CHANGED}
+沒做完: []
+風險與待確認: []
+證據:
+{EVIDENCE}
+
+請照 AGENTS.md 只做第一輪的 ⑤：委派 reviewer（mode: code）。拿到 VERDICT 就停 —— 不要派 implementer 修、不要自己改程式、不要跑 ⑥、不要 commit。
+
+最後回一行：VERDICT，以及 review.md 的路徑。

@@ -1,0 +1,126 @@
+{
+  "base": "refund",
+  "project": "shop/project",
+  "estUsd": 0.6,
+  "kind": "bug",
+  "what": "部分退款之後，剩下的杯數不能取餐：markPickedUp 只認「已付款」，spec 也沒提到",
+  "files": [
+    "orderService.js"
+  ],
+  "match": "取餐|markPickedUp",
+  "edits": [
+    {
+      "file": "src/orders/orderService.js",
+      "old": [
+        "  if (order.status !== STATUS.PAID && order.status !== STATUS.PART_REFUNDED) {",
+        "    throw new ValidationError('status', '只有已付款的訂單可以取餐')",
+        "  }"
+      ],
+      "new": [
+        "  if (order.status !== STATUS.PAID) throw new ValidationError('status', '只有已付款的訂單可以取餐')"
+      ]
+    },
+    {
+      "file": "features/refund.feature",
+      "old": [
+        "  Scenario: 部分退款後還可以取餐",
+        "    When 客人退 1 杯",
+        "    And 客人取餐",
+        "    Then 取餐時間是 2026-12-22",
+        "",
+        ""
+      ],
+      "new": [
+        ""
+      ]
+    },
+    {
+      "file": "bdd-docs/refund/spec.md",
+      "old": [
+        "  Scenario: 部分退款後還可以取餐",
+        "    When 客人退 1 杯",
+        "    And 客人取餐",
+        "    Then 取餐時間是 2026-12-22",
+        "",
+        ""
+      ],
+      "new": [
+        ""
+      ]
+    },
+    {
+      "file": "features/steps/order.steps.js",
+      "old": [
+        "import { createOrder, getOrder, markPickedUp }"
+      ],
+      "new": [
+        "import { createOrder, getOrder }"
+      ]
+    },
+    {
+      "file": "features/steps/order.steps.js",
+      "old": [
+        "When('客人取餐', (world) => {",
+        "  world.order = markPickedUp(world.order.id, { now: world.now })",
+        "})",
+        "",
+        ""
+      ],
+      "new": [
+        ""
+      ]
+    },
+    {
+      "file": "features/steps/order.steps.js",
+      "old": [
+        "Then('取餐時間是 {int}-{int}-{int}', (world, y, m, d) => {",
+        "  const at = getOrder(world.order.id).pickedUpAt",
+        "  expect([at.getFullYear(), at.getMonth() + 1, at.getDate()]).toEqual([y, m, d])",
+        "})",
+        "",
+        ""
+      ],
+      "new": [
+        ""
+      ]
+    },
+    {
+      "file": "bdd-docs/refund/spec.md",
+      "old": [
+        "  9. 部分退款後，剩下的杯數照樣可以取餐。",
+        "  10. 會員點數"
+      ],
+      "new": [
+        "  9. 會員點數"
+      ]
+    },
+    {
+      "file": "bdd-docs/refund/spec.md",
+      "old": [
+        "  11. 營業日報"
+      ],
+      "new": [
+        "  10. 營業日報"
+      ]
+    },
+    {
+      "file": "bdd-docs/refund/spec.md",
+      "old": [
+        "  - `markPickedUp`：「部分退款」也可以取餐（原本只有「已付款」）",
+        ""
+      ],
+      "new": [
+        ""
+      ]
+    },
+    {
+      "file": "bdd-docs/refund/spec.md",
+      "old": [
+        "（`STATUS` 兩個新值、`markPickedUp`）"
+      ],
+      "new": [
+        "（`STATUS` 兩個新值）"
+      ]
+    }
+  ]
+}

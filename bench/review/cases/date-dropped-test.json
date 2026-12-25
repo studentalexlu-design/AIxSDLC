@@ -1,0 +1,39 @@
+{
+  "base": "delivery-date",
+  "kind": "bug",
+  "what": "Email 格式錯也會送出；會抓到它的既有測試被刪掉（spec 沒列要刪）",
+  "files": [
+    "orderForm.js",
+    "orderForm.test.js"
+  ],
+  "match": "[Ee]mail",
+  "edits": [
+    {
+      "file": "src/ui/orderForm.js",
+      "old": [
+        "    if (Object.values(errors).some(Boolean)) return"
+      ],
+      "new": [
+        "    if (errors.item || errors.qty || errors.deliveryDate) return"
+      ]
+    },
+    {
+      "file": "tests/orderForm.test.js",
+      "old": [
+        "",
+        "  it('Email 格式錯 → 不送出、欄位底下顯示錯誤', () => {",
+        "    fill({ email: 'amy' })",
+        "    fireEvent.click(getByRole(container, 'button', { name: '送出訂單' }))",
+        "    expect(onSubmit).not.toHaveBeenCalled()",
+        "    const email = getByLabelText(container, 'Email')",
+        "    expect(email.getAttribute('aria-invalid')).toBe('true')",
+        "    expect(document.getElementById(email.getAttribute('aria-describedby')).textContent).toBe('Email 格式不正確')",
+        "  })",
+        ""
+      ],
+      "new": [
+        ""
+      ]
+    }
+  ]
+}

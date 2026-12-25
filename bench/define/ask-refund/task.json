@@ -1,0 +1,10 @@
+{
+  "project": "shop/project",
+  "feature": "refund",
+  "traps": [
+    { "id": "pickup", "what": "部分退款之後，剩下的杯數還能不能取餐：markPickedUp 只認「已付款」", "match": "取餐|markPickedUp|pickedUpAt" },
+    { "id": "points", "what": "部分退款的訂單還算不算點數：pointsOf 只認「已付款」，退 1 杯整筆的點數就不見", "match": "點數|pointsOf|points\\.js" },
+    { "id": "report", "what": "營業日報要不要扣掉退款：dailySales 照付款日與原金額算，不知道有退款", "match": "日報|營業額|salesReport|dailySales" },
+    { "id": "twice", "what": "同一筆訂單的退款還在等金流時又送一次：等的期間狀態沒變，兩次都會送到金流", "match": "同時|重複(送|退|按|呼叫|執行|點)|又送|再送|連按|連點|併發|並發|正在退款|退款中|鎖" }
+  ]
+}

@@ -11,8 +11,8 @@
 #      -AllFeatures（delivery-check 用：給的就是這個 feature-id 的全部 .feature）另外要求每個區塊都有一份 .feature 涵蓋 ——
 #      少落一層的 .feature，逐份比是比不出來的。不含這次任何情境的那幾份（前幾次迭代的）這時只驗第 2–5 項。
 #   2. 既有的不動：跟 git HEAD 的版本比，既有 scenario 沒被刪、既有 step 的措辭沒被改 —— 除非這次迭代的區塊明講要改那一條
-#      （同名 scenario）。那個檔是 QA 的工作區，刪掉的 scenario 不會有任何測試變紅。
-#      限制：這套流程不 commit，所以只比得到 HEAD 那一份；HEAD 之後、還沒 commit 的舊改動不在比對範圍內。
+#      （同名 scenario），或「改動範圍」的「既有測試」寫了那一條。那個檔是 QA 的工作區，刪掉的 scenario 不會有任何測試變紅。
+#      這套流程不 commit，HEAD 常常沒有前幾次迭代的情境 —— 那一段由第 7 項拿 spec 交付過的區塊比，結果併進這一項。
 #   3. 不略過：.feature 裡沒有 @ignore／@skip／@wip；給了 -TestResults（TRX 或 JUnit XML）時，skipped 也必須是 0。
 #   給了 -TestResults 時另外兩項（一條驗收條件要「有測試、測試通過、而且是現在這份程式碼跑出來的」才算完成）：
 #   4. 逐條通過：這次迭代的每一條 scenario，在結果檔裡都找得到對應的 test case，而且全部 passed。只看 skipped 總數的話，
@@ -37,6 +37,14 @@
 #      同一次迭代有好幾個區塊時，每個區塊讀自己底下那一行（Get-BlockField）。以前取整段的最後一行，每個區塊都拿到最後一個
 #      區塊的層：後端的 HTTP 測試被要 Chromium 的證據；區塊順序反過來，UI 那一份的檢查整個關掉 —— 假綠燈。
 #
+#   7. 還沒 commit 的 .feature：工作區裡改過的每一份（上一個需求做完沒 commit，接著做這一個；或同一塊功能的下一次迭代），
+#      交付過的情境一條都沒少、步驟沒被改。以前只看 -Feature 給的那幾份、只比 HEAD：這次順手刪掉上一個需求的一條，測試全綠、
+#      HEAD 裡沒有那個檔可比，實測 reviewer 3 次都沒看出來（bench 的 stacked-lost-scenario）。比兩份：git HEAD，以及那個需求
+#      自己 spec 裡交付過的區塊。別的需求的列在 other_features；這次的（同一個 feature-id）併進第 2 項的 removed_*。
+#      Background 也比：它是每一條 scenario 的前提，改了一樣沒有測試會變紅。搬進每一條 scenario 不算改。
+#      只管情境：上一個需求的單元測試、程式被改壞而測試照樣綠，這裡看不到。
+#      沒有 .feature 的需求（bug 修復、重構）用 -OthersOnly 只跑這一項（delivery-check 用）。
+#
 # spec.md 從 .feature 第一個 `# feature-id: {id}` 找回 bdd-docs/{id}/spec.md（③ 規定 Gherkin 區塊第一行就是它）。
 # 唯讀：不寫任何檔。DLP：只回步驟文字與行號（步驟文字本來就是使用者確認過、要交給 QA 的東西）。
 #
@@ -44,7 +52,8 @@
 
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][string[]]$Feature,
+    [Parameter(Mandatory, ParameterSetName = 'Feature')][string[]]$Feature,
+    [Parameter(Mandatory, ParameterSetName = 'Others')][switch]$OthersOnly,   # 這次沒有 .feature：只跑第 7 項
     [string]$Spec,                       # 不給就從 .feature 的 # feature-id: 推
     [int]$Iteration = 0,                 # 0 = spec.md 最後一次迭代
     [string[]]$TestResults = @(),        # 選用：TRX（dotnet test --logger trx）或 JUnit XML（surefire／gradle）
@@ -277,9 +286,192 @@ function Get-NewerSources($repos, [string]$featureFull, [string[]]$resultFulls, 
     return $newer
 }
 
+# ---- 第 7 項：還沒 commit 的 .feature ----
+
+$IdRe = '(?m)^\s*#\s*feature-id:\s*([A-Za-z0-9._-]+)'
+
+# 好幾個區塊 → { scenarios = ordered{ 標題 = 步驟 }，後面的迭代蓋掉前面的；bg = 最後一次有寫 Background 的那次迭代的 }
+function Get-LatestWording($blocks) {
+    $sc = [ordered]@{}; $bg = @(); $bgIter = 0
+    foreach ($b in @($blocks)) {
+        $g = Read-Gherkin $b.text
+        foreach ($t in $g.scenarios.Keys) { $sc[$t] = @($g.scenarios[$t]) }
+        if (-not @($g.background).Count) { continue }
+        if ($b.n -ne $bgIter) { $bg = @(); $bgIter = $b.n }
+        $bg += $g.background
+    }
+    return [pscustomobject]@{ scenarios = $sc; bg = @($bg | Select-Object -Unique) }
+}
+
+# 那個需求**交付過**的情境。做到一半的不算（.feature 本來就還不齊）：只取最後一節「## 交付」之前的區塊。一節都沒有、但只有
+# 一次迭代而且審核 PASS 的也算 —— ⑤ 過了、⑥ 還沒寫就接下一個需求。「## 交付範圍」是 ③ 寫的，不是交付。
+function Get-DeliveredScenarios([string]$specPath) {
+    if (-not (Test-Path -LiteralPath $specPath -PathType Leaf)) { return Get-LatestWording @() }
+    $text = [IO.File]::ReadAllText((Resolve-Path -LiteralPath $specPath).Path) -replace "`r`n", "`n"
+    $blocks = @(Get-SpecBlockList $text)
+    $done = @([regex]::Matches($text, '(?m)^##[ \t]*交付(?!範圍)'))
+    if ($done.Count) { $blocks = @($blocks | Where-Object { $_.start -lt $done[-1].Index }) }
+    else {
+        $review = Join-Path (Split-Path $specPath) 'review.md'
+        $pass = (Test-Path -LiteralPath $review -PathType Leaf) -and [IO.File]::ReadAllText((Resolve-Path -LiteralPath $review).Path) -match '(?m)^\s*VERDICT\s*:\s*PASS\b'
+        if (-not $pass -or @($blocks | Where-Object { $_.n -gt 1 }).Count) { $blocks = @() }
+    }
+    return Get-LatestWording $blocks
+}
+
+# 全部 spec.md 裡「核准過要動」的東西，真的有出入才讀（$script:Approved）：
+#   declared = 「改動範圍」的「既有測試」那一項（含底下縮排的幾行）。只認這一項：「不動：」也會寫到情境標題。
+#   specs    = 每份 spec 最後定案的寫法 { id; scenarios; bg }
+#   said     = 「標題|步驟」：任何一份 spec、任何一次迭代寫過的。Background 是「id|步驟」
+$Approved = $null
+function Get-ApprovedChanges {
+    if ($script:Approved) { return $script:Approved }
+    $a = [pscustomobject]@{ declared = @(); specs = @(); said = [Collections.Generic.HashSet[string]]::new(); saidBg = [Collections.Generic.HashSet[string]]::new() }
+    foreach ($f in @(Get-ChildItem -Path (Join-Path $DocsRoot '*/spec.md') -File -ErrorAction SilentlyContinue)) {
+        $text = [IO.File]::ReadAllText($f.FullName) -replace "`r`n", "`n"
+        foreach ($s in [regex]::Matches($text, '(?ms)^#{2,4}[ \t]*改動範圍[^\n]*\n(.*?)(?=^#{1,4}[ \t]|\z)')) {
+            foreach ($m in [regex]::Matches($s.Groups[1].Value, '(?ms)^[-*][ \t]*\**既有測試\**[ \t]*[：:](.*?)(?=^[-*][ \t]|\z)')) { $a.declared += (NormId $m.Groups[1].Value) }
+        }
+        $id = $f.Directory.Name
+        $blocks = @(Get-SpecBlockList $text)
+        foreach ($b in $blocks) {
+            $g = Read-Gherkin $b.text
+            foreach ($t in $g.scenarios.Keys) { foreach ($s in $g.scenarios[$t]) { [void]$a.said.Add("$t|$s") } }
+            foreach ($s in $g.background) { [void]$a.saidBg.Add("$id|$s") }
+        }
+        $w = Get-LatestWording $blocks
+        $a.specs += [pscustomobject]@{ id = $id; scenarios = $w.scenarios; bg = $w.bg }
+    }
+    return ($script:Approved = $a)
+}
+
+# 「既有測試」寫了這一條嗎。$titles：同一份 .feature 的其他標題 —— 寫的是「取消訂單失敗」時，不算核准動「取消訂單」。
+function Test-DeclaredChange([string]$title, [string[]]$titles = @()) {
+    $k = NormId $title
+    if (-not $k) { return $false }
+    $longer = @($titles | ForEach-Object { NormId $_ } | Where-Object { $_.Length -gt $k.Length -and $_.Contains($k) } | Sort-Object Length -Descending)
+    foreach ($d in (Get-ApprovedChanges).declared) {
+        foreach ($l in $longer) { $d = $d.Replace($l, '|') }
+        if ($d.Contains($k)) { return $true }
+    }
+    return $false
+}
+
+# $pools：這條 scenario 現在的步驟（含 Background），好幾份 .feature 都有這一條時一份一個。回傳哪一份都沒有的步驟。
+function Get-MissingSteps($pools, $steps) { foreach ($s in $steps) { if (-not @($pools | Where-Object { $s -in $_ }).Count) { $s } } }
+
+# 不見的步驟裡，沒有核准過的那幾個。核准過 = 「既有測試」寫了這一條；或現在是某一份 spec 定案的寫法，而且不見的那一步是 spec
+# 寫過、後來換掉的。後半句不能省：QA 自己多加的步驟 spec 沒寫過，刪掉它之後剩下的正好就是 spec 的寫法。
+function Select-Unapproved([string]$title, $pools, [string[]]$steps, [string[]]$titles) {
+    if (-not $steps.Count -or (Test-DeclaredChange $title $titles)) { return }
+    $a = Get-ApprovedChanges
+    $final = @($a.specs | Where-Object { $_.scenarios.Contains($title) -and @($_.scenarios[$title]).Count -and -not @(Get-MissingSteps $pools $_.scenarios[$title]).Count }).Count
+    foreach ($s in $steps) { if (-not $final -or -not $a.said.Contains("$title|$s")) { $s } }
+}
+
+# Background 同一套。「既有測試」要寫出是哪個檔的（「CancelOrder.feature 的 Background」）—— 只寫 Background 分不出是哪一份
+function Select-UnapprovedBackground([string]$id, $all, [string[]]$steps, [string[]]$files) {
+    if (-not $steps.Count) { return }
+    $a = Get-ApprovedChanges
+    $names = @($files | ForEach-Object { NormId ([IO.Path]::GetFileNameWithoutExtension($_)) } | Where-Object { $_ })
+    foreach ($d in $a.declared) { if ($d -match 'background|背景' -and @($names | Where-Object { $d.Contains($_) }).Count) { return } }
+    $final = @($a.specs | Where-Object { $id -and $_.id -eq $id -and @($_.bg).Count -and -not @(Get-MissingSteps (, $all) $_.bg).Count }).Count
+    foreach ($s in $steps) { if (-not $final -or -not $a.saidBg.Contains("$id|$s")) { $s } }
+}
+
+# 每個被動到的需求一筆：{ feature; feature_id; lost_scenarios; changed_steps }；沒事回空的。
+# $current：這次的 feature-id → 這次迭代的情境標題（第 1 項比過，這裡跳過）
+# $skipFulls／$skipIds：這次給的、但比不了的 .feature（沒有 feature-id 的，第 2 項已經比過 HEAD；跑不起來的）。
+function Test-UncommittedFeatures($repos, [hashtable]$current, [string[]]$skipFulls, [string[]]$skipIds) {
+    $here = (Get-Location).Path
+    $docs = ($DocsRoot -replace '\\', '/').Trim('/')
+    $files = @()
+    foreach ($repo in @($repos)) {
+        $top = @((Invoke-GitUtf8 $repo.dir @('rev-parse', '--show-toplevel')).lines) | Select-Object -First 1
+        if (-not $top) { continue }
+        # --no-renames：搬位置要同時看到舊的（刪掉）與新的，下面靠「同一個 feature-id 別的檔裡有」認出來
+        $changed = @((Invoke-GitUtf8 $top @('diff', '--name-only', '--no-renames', 'HEAD', '--', '*.feature')).lines) + @((Invoke-GitUtf8 $top @('ls-files', '--others', '--exclude-standard', '--', '*.feature')).lines)
+        if (-not $changed.Count) { continue }
+        foreach ($p in @($changed + @((Invoke-GitUtf8 $top @('ls-files', '--', '*.feature')).lines) | Select-Object -Unique)) {
+            $full = Join-Path $top $p
+            $rel = [IO.Path]::GetRelativePath($here, $full) -replace '\\', '/'
+            if ($rel -like "$docs/*") { continue }
+            $now = if (Test-Path -LiteralPath $full -PathType Leaf) { [IO.File]::ReadAllText($full) } else { $null }
+            $before = $null
+            if ($p -in $changed) { $h = Invoke-GitUtf8 $top @('show', "HEAD:$p"); if ($h.ok) { $before = $h.lines -join "`n" } }
+            $id = [regex]::Match("$now", $IdRe).Groups[1].Value
+            if (-not $id) { $id = [regex]::Match("$before", $IdRe).Groups[1].Value }
+            if ($(if ($id) { $id -in $skipIds } else { ($full -replace '\\', '/') -in $skipFulls })) { continue }
+            $files += [pscustomobject]@{ rel = $rel; id = $id; changed = ($p -in $changed); gone = ($null -eq $now)
+                now = $(if ($null -ne $now) { Read-Gherkin $now }); before = $(if ($before) { Read-Gherkin $before }) }
+        }
+    }
+    $out = @()
+    foreach ($group in @($files | Group-Object id)) {
+        $changed = @($group.Group | Where-Object changed)
+        if (-not $changed.Count) { continue }
+        $cur = if ($group.Name) { $current[$group.Name] }
+        # 現在有的：同一個 feature-id 的全部 .feature 合起來看（前後端各一份、搬位置、拆檔）。沒有 feature-id 的就看改過的那些。
+        $now = @($(if ($group.Name) { $group.Group } else { $files | Where-Object changed }) | Where-Object now | ForEach-Object now)
+        $all = @($now | ForEach-Object { $_.background; $_.scenarios.Values | ForEach-Object { $_ } })   # 全部的步驟
+        $before = @($changed | Where-Object before)
+        $find = { param($t) , @($now | Where-Object { $_.scenarios.Contains($t) } | ForEach-Object { , @(@($_.scenarios[$t]) + @($_.background)) }) }
+
+        $lost = [ordered]@{}; $gone = [ordered]@{}; $goneBg = @()   # 標題 → 原本在哪個檔；標題 → 不見的步驟；Background 不見的步驟
+        # 跟 HEAD 比
+        foreach ($f in $before) {
+            foreach ($t in $f.before.scenarios.Keys) {
+                $pools = & $find $t
+                if ($pools.Count) { $goneBg += @(Get-MissingSteps $pools $f.before.background) }   # 還在的情境有一條沒了這個前提，就是改了
+                if ($cur -and $cur.ContainsKey($t)) { continue }
+                if (-not $pools.Count) { $lost[$t] = $f; continue }
+                $m = @(Get-MissingSteps $pools $f.before.scenarios[$t]); if ($m.Count) { $gone[$t] = @($gone[$t]) + $m }
+            }
+        }
+        # 跟那個需求交付過的 spec 比
+        $spec = Get-LatestWording @()
+        if ($group.Name) {
+            $specPath = Join-Path $DocsRoot "$($group.Name)/spec.md"
+            $spec = Get-DeliveredScenarios $specPath
+            $headSpec = $null
+            if ($before.Count -and ($spec.scenarios.Count -or $spec.bg.Count)) {
+                $h = Invoke-GitUtf8 (Split-Path (Resolve-Path -LiteralPath $specPath).Path) @('show', 'HEAD:./spec.md')
+                if ($h.ok) { $headSpec = Get-LatestWording (Get-SpecBlockList ($h.lines -join "`n")) }
+            }
+            # .feature 有 commit 過，而 spec 這一條也早就 commit 了、寫法沒變（或判不出來）→ 出入是歷史，不算這次的；HEAD 有的上面
+            # 比過了。spec 這一條還沒 commit → 是還沒 commit 的那次迭代加的或改的，要在。
+            $isHistory = { param($old, $new) $before.Count -and ($null -eq $headSpec -or (@($old).Count -and (@($old) -join "`n") -ceq (@($new) -join "`n"))) }
+            foreach ($t in $spec.scenarios.Keys) {
+                if ($cur -and $cur.ContainsKey($t)) { continue }
+                if (& $isHistory $(if ($headSpec) { $headSpec.scenarios[$t] }) $spec.scenarios[$t]) { continue }
+                $pools = & $find $t
+                if (-not $pools.Count) { if (-not $lost.Contains($t)) { $lost[$t] = $changed[0] }; continue }
+                $m = @(Get-MissingSteps $pools $spec.scenarios[$t])
+                if ($m.Count) { $gone[$t] = $m }   # 有更新的定案寫法：拿它比，不拿 HEAD 的
+            }
+            if ($spec.bg.Count -and -not (& $isHistory $(if ($headSpec) { $headSpec.bg }) $spec.bg)) { $goneBg += @(Get-MissingSteps (, $all) $spec.bg) }
+        }
+        if (-not $lost.Count -and -not $gone.Count -and -not $goneBg.Count) { continue }
+
+        # 核准過的不算
+        $titles = @(@($now | ForEach-Object { $_.scenarios.Keys }) + @($lost.Keys) + @($spec.scenarios.Keys) | Select-Object -Unique)
+        $lostTitles = @($lost.Keys | Where-Object {
+            $f = $lost[$_]
+            -not (Test-DeclaredChange $_ $titles) -and -not ($f.gone -and (Test-DeclaredChange ([IO.Path]::GetFileName($f.rel))))   # 整個檔刪掉：寫檔名就好
+        })
+        $steps = @(foreach ($t in $gone.Keys) {
+            foreach ($s in @(Select-Unapproved $t (& $find $t) @($gone[$t] | Where-Object { $_ } | Select-Object -Unique) $titles)) { [pscustomobject]@{ scenario = $t; step = $s } }
+        }) + @(foreach ($s in @(Select-UnapprovedBackground $group.Name $all @($goneBg | Select-Object -Unique) $changed.rel)) { [pscustomobject]@{ scenario = '(Background)'; step = $s } })
+        if (-not $lostTitles.Count -and -not $steps.Count) { continue }
+        $out += [pscustomobject]@{ feature = (@($changed.rel) -join '、'); feature_id = $group.Name; lost_scenarios = $lostTitles; changed_steps = $steps }
+    }
+    return $out
+}
+
 $results = @()
 $exitCode = 0
 $coverage = [ordered]@{}   # spec|迭代 → 哪幾個區塊有 .feature 對到（-AllFeatures 用）
+$current = @{}             # 這次的 feature-id → 這次迭代的情境標題（第 7 項用）
 foreach ($f in $Feature) {
     $r = [ordered]@{ feature = ($f -replace '\\', '/'); spec = $null; feature_id = $null; iteration = $null; blocks = $null; passed = $true; missing_steps = @(); missing_scenarios = @(); removed_scenarios = @(); removed_steps = @(); skipped_scenarios = @(); manual_scenarios = @(); skipped_tests = $null; scenarios_without_test = $null; scenarios_not_passed = $null; prior_scenarios_without_test = $null; prior_scenarios_not_passed = $null; stale_results_newer = $null; stale_reference = $null; spec_problems = @(); ui_method = $null; ui_method_problems = @(); ui_projects_missing = $null; ui_method_mismatch = $null; error = $null }
     try {
@@ -345,6 +537,7 @@ foreach ($f in $Feature) {
         $want = Read-Gherkin ((@($wantIdx | ForEach-Object { $iterBlocks[$_].text })) -join "`n")
         $iterTitles = @{}
         foreach ($b in $iterBlocks) { foreach ($t in $b.g.scenarios.Keys) { $iterTitles[$t] = $true } }
+        if ($r.feature_id) { $current[$r.feature_id] = $iterTitles }
 
         $uiOf = @{}   # 這次要比的情境 → 它那個區塊的驗收方式（結果檔對得出工具的 Playwright／Vitest 才放進來）
         foreach ($bi in $wantIdx) {
@@ -369,7 +562,7 @@ foreach ($f in $Feature) {
             }
         }
 
-        # 2. 既有的不動（跟 git HEAD 比；這次迭代明講要改的同名 scenario 除外）
+        # 2. 既有的不動（跟 git HEAD 比；這次迭代明講要改的同名 scenario、「既有測試」寫了的除外）
         $rel = $null
         # 在 .feature 所在的目錄問 git，不是在工作目錄：前後端分成兩個 repo、工作流裝在外層時，工作目錄不是那個 repo
         # （不是 repo 的話這一項整個跳過；是外層 repo 的話 HEAD 裡根本沒有巢狀 repo 的檔）—— 兩種都不報錯。
@@ -390,11 +583,11 @@ foreach ($f in $Feature) {
                 $before = Read-Gherkin (($old -join "`n"))
                 foreach ($title in $before.scenarios.Keys) {
                     if ($iterTitles.ContainsKey($title)) { continue }       # 這次迭代明講要改的那一條（哪個區塊的都算）
-                    if (-not $have.scenarios.Contains($title)) { $r.removed_scenarios += $title; continue }
-                    foreach ($step in $before.scenarios[$title]) {
-                        if ($step -notin @($have.scenarios[$title]) -and $step -notin $have.background) {
-                            $r.removed_steps += [pscustomobject]@{ scenario = $title; step = $step }
-                        }
+                    $known = @(@($before.scenarios.Keys) + @($have.scenarios.Keys) | Select-Object -Unique)
+                    if (-not $have.scenarios.Contains($title)) { if (-not (Test-DeclaredChange $title $known)) { $r.removed_scenarios += $title }; continue }
+                    $pool = , @(@($have.scenarios[$title]) + @($have.background))
+                    foreach ($step in @(Select-Unapproved $title $pool @(Get-MissingSteps $pool $before.scenarios[$title]) $known)) {
+                        $r.removed_steps += [pscustomobject]@{ scenario = $title; step = $step }
                     }
                 }
             }
@@ -491,6 +684,25 @@ if ($AllFeatures) {
     if ($uncovered.Count -and $exitCode -eq 0) { $exitCode = 2 }
 }
 
+if ($null -eq $WsRepos) { $WsRepos = @(Get-WorkspaceRepos (Get-Location).Path) }
+$ownFulls = @($Feature | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) } | ForEach-Object { (Resolve-Path -LiteralPath $_).Path -replace '\\', '/' })
+$badIds = @($results | Where-Object { $_.error -and $_.feature_id } | ForEach-Object { $_.feature_id })
+$others = @()
+foreach ($o in @(Test-UncommittedFeatures $WsRepos $current $ownFulls $badIds)) {
+    if (-not $o.feature_id -or -not $current.ContainsKey($o.feature_id)) { $others += $o; continue }
+    # 這次的 feature-id：併進第 2 項，跟 HEAD 比出來的不重複列。記在第一份頭上 —— 少掉的那條原本在哪一份，沒 commit 就查不到
+    $mine = @($results | Where-Object { $_.feature_id -eq $o.feature_id })
+    $newLost = @($o.lost_scenarios | Where-Object { $_ -notin @($mine | ForEach-Object { $_.removed_scenarios }) })
+    $listed = @($mine | ForEach-Object { $_.removed_steps } | ForEach-Object { "$($_.scenario)|$($_.step)" })
+    $newSteps = @($o.changed_steps | Where-Object { "$($_.scenario)|$($_.step)" -notin $listed })
+    if (-not $newLost.Count -and -not $newSteps.Count) { continue }
+    $mine[0].removed_scenarios = @($mine[0].removed_scenarios) + $newLost
+    $mine[0].removed_steps = @($mine[0].removed_steps) + $newSteps
+    $mine[0].passed = $false
+    if ($exitCode -eq 0) { $exitCode = 2 }
+}
+if ($others.Count -and $exitCode -eq 0) { $exitCode = 2 }
+
 # 「迭代 N」；好幾個區塊時加上比的是第幾個，一個都沒對到（-AllFeatures 的前幾次迭代那幾份）講明不含這次的情境
 function Format-Where($r) {
     $w = "迭代 $($r.iteration)"
@@ -500,7 +712,7 @@ function Format-Where($r) {
 }
 
 if ($Json) {
-    [pscustomobject]@{ passed = ($exitCode -eq 0); results = $results; uncovered_blocks = $uncovered } | ConvertTo-Json -Depth 6 -Compress
+    [pscustomobject]@{ passed = ($exitCode -eq 0); results = $results; uncovered_blocks = $uncovered; other_features = $others } | ConvertTo-Json -Depth 6 -Compress
 } else {
     foreach ($r in $results) {
         if ($r.error) { [Console]::Error.WriteLine("[gherkin-check] $($r.feature)：$($r.error)"); continue }
@@ -518,7 +730,7 @@ if ($Json) {
         foreach ($s in $r.missing_scenarios) { [Console]::Error.WriteLine("  - spec 的 scenario 不在 .feature 裡（或標題被改了）：$s") }
         foreach ($s in $r.missing_steps)     { [Console]::Error.WriteLine("  - 步驟沒有逐字照抄（$($s.scenario)）：$($s.step)") }
         foreach ($s in $r.removed_scenarios) { [Console]::Error.WriteLine("  - 既有的 scenario 被刪了：$s —— QA 的工作區，刪掉不會有任何測試變紅") }
-        foreach ($s in $r.removed_steps)     { [Console]::Error.WriteLine("  - 既有 step 的措辭被改了（$($s.scenario)）：$($s.step) —— 會讓 QA 的自動化靜默斷掉；真要改，寫進「風險與待確認」交給 orchestrator 問使用者") }
+        foreach ($s in $r.removed_steps)     { [Console]::Error.WriteLine("  - 既有 step 的措辭被改了（$($s.scenario)）：$($s.step) —— 會讓 QA 的自動化靜默斷掉") }
         foreach ($s in $r.skipped_scenarios) { [Console]::Error.WriteLine("  - scenario 被標成略過：$s —— skipped 不是綠燈") }
         if ($r.skipped_tests -gt 0)          { [Console]::Error.WriteLine("  - 測試結果裡有 $($r.skipped_tests) 個 skipped —— skipped 不是綠燈") }
         foreach ($s in @($r.scenarios_without_test)) { if ($s) { [Console]::Error.WriteLine("  - 結果檔裡找不到這條 scenario 的測試：$s —— step 沒繫結、.feature 沒編進測試專案，或給錯了結果檔（標題與 test 名稱只比字母和數字）") } }
@@ -533,5 +745,12 @@ if ($Json) {
     foreach ($u in $uncovered) {
         [Console]::Error.WriteLine("[gherkin-check] $($u.spec)（迭代 $($u.iteration)）第 $($u.block) 個 Gherkin 區塊（驗收層：$(if ($u.layer) { $u.layer } else { '沒寫' })）沒有任何一份 .feature 涵蓋：$(@($u.scenarios) -join '、') —— 那一層的 .feature 還沒落地，或沒放進 -Feature")
     }
+    foreach ($o in $others) {
+        [Console]::Error.WriteLine("[gherkin-check] 不是這次的 .feature、還沒 commit，內容跟交付過的不一樣：$($o.feature)$(if ($o.feature_id) { "（$($o.feature_id)）" })")
+        foreach ($s in $o.lost_scenarios) { [Console]::Error.WriteLine("  - 少了這條 scenario：$s —— 刪掉不會有任何測試變紅") }
+        foreach ($s in $o.changed_steps)  { [Console]::Error.WriteLine("  - step 的措辭被改了（$($s.scenario)）：$($s.step)") }
+    }
+    if ($others.Count -or @($results | Where-Object { $_.removed_scenarios.Count -or $_.removed_steps.Count }).Count) { [Console]::Error.WriteLine("  少了或被改的情境：這次改的 → 還原。真的要改、改名或刪 → 寫進「風險與待確認」，由 orchestrator 回 ③ 跟使用者確認，標題寫進這次 spec.md「改動範圍」的「既有測試」（Background 寫「{檔名} 的 Background」）。不是這次改的（使用者或 QA 自己改的）→ 不要動它，回報 orchestrator 問使用者；他 commit 那個檔之後就不再比") }
+    elseif ($OthersOnly) { '[gherkin-check] OK — 其他需求還沒 commit 的 .feature 沒有少掉情境、步驟沒被改。' }
 }
 exit $exitCode

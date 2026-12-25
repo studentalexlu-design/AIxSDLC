@@ -1,0 +1,20 @@
+{
+  "base": "order-summary",
+  "kind": "bug",
+  "what": "已付款的訂單顯示付款日，不是下單日；測試的付款與下單同一天，看不出來",
+  "files": [
+    "orderService.js"
+  ],
+  "match": "paidAt|付款(日|時間)|下單日|createdAt",
+  "edits": [
+    {
+      "file": "src/orders/orderService.js",
+      "old": [
+        "${ymd(order.createdAt)} 下單`"
+      ],
+      "new": [
+        "${ymd(order.paidAt ?? order.createdAt)} 下單`"
+      ]
+    }
+  ]
+}

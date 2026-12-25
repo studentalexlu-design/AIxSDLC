@@ -129,6 +129,8 @@ $ReleaseSourcePattern = '^(?:https?://(?:www\.)?github\.com/[^/\s]+/[^/\s]+?|htt
 $ReleaseSourceHint = 'github.com／gitlab.com 直接寫網址，自架的寫成 gitea:https://…、gitlab:https://… 或 github:https://…（GitHub Enterprise）'
 # 修正輪上限的預設值。範圍（1–5）由 handoff-lint 與 agent-lint 檢查 13 判，doctor 讀 lint 的結論。
 $DefaultReviewRounds = 3
+# update 的計畫最多列幾條版本說明（跨很多版時，其餘的講還有幾條）。
+$MaxUpgradeNotes = 5
 
 $JsonSchema  = 1
 $ExtensionId = 'codex-sdlc.codex-sdlc'
@@ -234,6 +236,18 @@ function Get-ToolFileList([string]$root) {
     return @($out | Where-Object { $_ -ne $ManifestRel } | Sort-Object -Unique)
 }
 
+# 瀏覽器下載的 zip 用檔案總管解壓，每個檔都帶著「來自網際網路」的標記（Zone.Identifier），Copy-Item 會連它一起複製進專案。
+# 執行原則是 RemoteSigned（pwsh 在 Windows 的預設）時，帶標記又沒簽章的腳本一律不跑：代理照 AGENTS.md 跑的 gherkin-check、
+# delivery-check 全被擋。公司用群組原則鎖住時，連 hook 自己帶的 Bypass 都沒用（群組原則優先），而那時 exit code 是 0 —— 強制層靜默消失。
+# 跑 install／update 就是同意裝這些檔，所以裝完拿掉。只動這套的工具檔，其他檔不碰。
+function Clear-DownloadMark([string]$root, [string[]]$rels) {
+    if (-not $IsWindows) { return }
+    foreach ($rel in $rels) {
+        $f = Join-Path $root $rel
+        if (Test-Path -LiteralPath $f -PathType Leaf) { Unblock-File -LiteralPath $f -ErrorAction SilentlyContinue }
+    }
+}
+
 # 這份發佈物的退役清單：以前出貨過、這一版沒有的檔（pack 從 git 歷史算，寫在 manifest 的 retired；5.5.1 起）。
 # update 只刪這張清單上的 —— 基準線上有、這一版沒有、又不在清單上的是使用者自己的（5.5.0 以前的 update 會把它們記進基準線）。
 # 回 $null = 這份發佈物沒有這張清單（5.5.0 以前打的、沒有 manifest 的）：呼叫端照舊的刪法。
@@ -309,6 +323,25 @@ function Compare-Semver([string]$a, [string]$b) {
         if ($x -ne $y) { return $x.CompareTo($y) }
     }
     return 0
+}
+
+# 版本檔裡的說明，每一條是哪一版的（由新到舊）。key 是「v＋版號去掉點、尾巴的 .0 省略」：v571-… 是 5.7.1、v57-… 是 5.7.0。
+# 沒有點就有兩種讀法（v413 是 4.13.0 還是 4.1.3），所以靠順序：取「不比上一條新」的最大讀法。
+# 新的說明沒放在最上面就會認錯，而且沒有症狀 —— test-sdlc 拿真的版本檔對。
+function Get-VersionNotes($raw) {
+    $prev = [string]$raw.'contract-version'
+    foreach ($p in $raw.PSObject.Properties) {
+        if ($p.Name -notmatch '^v(\d)(\d*)(?:-|$)') { continue }
+        $major = $Matches[1]; $rest = $Matches[2]
+        foreach ($re in '^([1-9]\d)([1-9]\d?)?$', '^(\d)([1-9]\d?)?$', '^()$') {
+            if ($rest -notmatch $re) { continue }
+            $v = "$major.$([int]$Matches[1]).$([int]$Matches[2])"
+            if ((Compare-Semver $v $prev) -gt 0) { continue }
+            [pscustomobject]@{ version = $v; key = $p.Name; text = [string]$p.Value }
+            $prev = $v
+            break
+        }
+    }
 }
 
 function Confirm-Step([string]$question) {
@@ -2046,7 +2079,11 @@ function Invoke-Fetch {
             # 指過來的是一個 zip（使用者自己從發佈頁下載的那一份）：跟遠端下載回來的走同一條路。
             $x = Expand-PayloadZip $bundledDir $cache
             if ($x.ok) { $bundledInfo.version = $x.version; $bundledInfo.path = $x.path }
-            else { Warn "指定的發佈物 zip 用不了（$($x.reason)）：$bundledDir" }
+            else {
+                # 最常抓錯的是「下載整個 repo」那一份：多一層資料夾、沒有 manifest 可以驗，照它升級還會多裝測試與打包腳本。
+                $hint = if ($x.reason -eq 'no-version-file') { " —— 要的是發佈頁附的 codex-sdlc-<版本>$variant.zip；網站自動產生的 Source code（下載整個 repo 的 zip）不能用" } else { '' }
+                Warn "指定的發佈物 zip 用不了（$($x.reason)）：$bundledDir$hint"
+            }
         } else {
             $b = Test-Payload $bundledDir
             if ($b.ok) {
@@ -2152,6 +2189,8 @@ function Invoke-Fetch {
         Warn '找不到任何可用的發佈物 —— 遠端拿不到，本機也沒有內附的那一份。'
         return 2
     }
+    # 接下來要跑的是這一份自己的 sdlc.ps1（install／update）。指過來的是解壓好的資料夾時，它多半還帶著標記。
+    Clear-DownloadMark $script:Data.path (Get-ToolFileList $script:Data.path)
     return 0
 }
 
@@ -2437,6 +2476,7 @@ function Invoke-Install {
         'adopted'          = [bool]$Adopt
         'files'            = $baseline
     })
+    Clear-DownloadMark $Target $recordSet
 
     $code = Complete-Install $needsMerge ($HooksRel -in $writes)
     # extension 放在最後、而且在基準線寫完之後 —— 它從頭到尾都不是這個專案的檔。
@@ -2504,7 +2544,7 @@ function Invoke-Update {
     # 裝過 Claude Code 那半的專案拿只有 Codex 的那一份（.zip）升級：.claude/ 底下這套的子代理與 skills 會被當成「這一版刪掉的檔」刪掉，
     # 用 Claude Code 的人整套流程就壞了，而 Codex 那邊看起來一切正常。擋下來，講要用哪一份（-Preview 也擋：extension 先拿它填確認框）。
     if ((Test-ClaudeInstalled $Target) -and -not (Test-ClaudeRelease $Source)) {
-        Warn "這個專案裝了 Claude Code 那半，這份發佈物沒有（它是只有 Codex 的 codex-sdlc-$($srcVer.contract).zip）—— 照做的話 .claude/ 底下這套的子代理與 skills 會被當成這一版刪掉的檔刪掉。改用含 Claude Code 的那一份：codex-sdlc-$($srcVer.contract)-claude.zip 解開，pwsh <解開的資料夾>/.codex/scripts/sdlc.ps1 update -Target <這個專案>（sdlc.ps1 fetch 會替這種專案挑那一份）。"
+        Warn "這個專案裝了 Claude Code 那半，這份發佈物沒有（它是只有 Codex 的 codex-sdlc-$($srcVer.contract).zip）—— 照做的話 .claude/ 底下這套的子代理與 skills 會被當成這一版刪掉的檔刪掉。改用含 Claude Code 的那一份：codex-sdlc-$($srcVer.contract)-claude.zip 解開，pwsh -ExecutionPolicy Bypass -File <解開的資料夾>/.codex/scripts/sdlc.ps1 update -Target <這個專案>（sdlc.ps1 fetch 會替這種專案挑那一份）。"
         $script:Data.error = 'needs-claude-release'
         return 2
     }
@@ -2575,6 +2615,7 @@ function Invoke-Update {
     Say "會覆蓋（你沒動過）：$($unchanged.Count) 個"
     Say "新增：$($added.Count) 個"
     if ($readmeSwap) { Say "另外：$GuideReadmeRel 是舊版的原廠說明（你沒改過），會換成新版的指標頁。" }
+    $ours = @($srcFiles | Where-Object { $_ -notin $claudeConflicts })   # 撞名的 .claude/ 檔是使用者自己的
     $claudePlan = Invoke-ClaudeSync $Target $Source $true $claudeConflicts
     $claudeWork = [bool]($claudePlan -and ($claudePlan.claudeMd -ne 'unchanged' -or $claudePlan.settings -in @('created', 'updated')))
     $script:Data.claude = $claudePlan
@@ -2602,24 +2643,29 @@ function Invoke-Update {
         Say "這幾個檔沒有任何一版出貨過，是你自己的（舊版的 update 把它們記成了工具檔）—— 不動，也不再記在基準線上（$($kept.Count) 個）："
         foreach ($m in $kept) { Say "   $m" }
     }
-    # 這一版的說明：先找檔名對得上新版號的那幾條（4.7.0 → v47*），沒有才退回第一條。
-    # 拿錯條目的代價是使用者照著**別的版本**的說明做升級決定。
-    $script:Data.notes = @()
-    if ($srcVer.raw) {
-        $tag = 'v' + (($srcVer.contract -split '\.')[0..1] -join '')
-        $notes = @($srcVer.raw.PSObject.Properties | Where-Object { $_.Name -like "$tag*" })
-        if (-not $notes) { $notes = @($srcVer.raw.PSObject.Properties | Where-Object { $_.Name -match '^v\d' } | Select-Object -First 1) }
-        foreach ($n in $notes) {
-            $txt = [string]$n.Value
-            $script:Data.notes += [ordered]@{ key = $n.Name; text = $txt }
-            Say ''
-            Say "這一版[$($n.Name)]：$($txt.Substring(0, [Math]::Min(500, $txt.Length)))$(if ($txt.Length -gt 500) { '…（全文：sdlc.ps1 whatsnew）' })"
-        }
+    # 每一版的說明只講自己那一版的 hooks.json 改了沒，跨好幾版時會一條說要重新信任、一條說不必 —— 這次換不換以檔案比出來的為準。
+    $hooksChange = [bool]($HooksRel -in @($unchanged + $modified + $added))
+    if (Test-Path -LiteralPath (Join-Path $Source $HooksRel)) {
+        Say ''
+        Say "hooks.json：$(if ($hooksChange) { '這次會換 —— 用 Codex 的，升級後要重新信任（加 -TrustHooks 就一起做完）。' } else { '這次不變，信任過的不必重來。' })"
+    }
+    # 只列比專案現在新的說明，跳過的每一版都算。看不出現在是哪一版時全部都算新的，一樣只列最新的幾條。
+    $newer = @(Get-VersionNotes $srcVer.raw | Where-Object { (Compare-Semver $_.version ([string]$tgtVer.contract)) -gt 0 })
+    $script:Data.notes = @($newer | Select-Object -First $MaxUpgradeNotes)
+    $script:Data.notesOmitted = $newer.Count - $script:Data.notes.Count
+    foreach ($n in $script:Data.notes) {
+        Say ''
+        Say "$($n.version)[$($n.key)]：$($n.text.Substring(0, [Math]::Min(500, $n.text.Length)))$(if ($n.text.Length -gt 500) { '…（全文：sdlc.ps1 whatsnew）' })"
+    }
+    if ($script:Data.notesOmitted -gt 0) {
+        Say ''
+        Say "你跳過的版本還有 $($script:Data.notesOmitted) 條更早的說明沒列出來：sdlc.ps1 whatsnew，或看 CHANGELOG.md。"
     }
     Say ''
 
     if ($unchanged.Count -eq 0 -and $modified.Count -eq 0 -and $added.Count -eq 0 -and $removed.Count -eq 0 -and -not $readmeSwap -and -not $claudeWork) {
         $script:Data.result = 'up-to-date'
+        if (-not $Preview) { Clear-DownloadMark $Target $ours }
         Say '已經是最新，沒有檔要動。'
         return 0
     }
@@ -2628,7 +2674,7 @@ function Invoke-Update {
     if ($Preview) {
         $script:Data.result = 'preview'
         $script:Data.vsix   = Find-ReleaseVsix $Source $srcVer.contract
-        $script:Data.hooksChanged = [bool]($HooksRel -in @($unchanged + $modified + $added))
+        $script:Data.hooksChanged = $hooksChange
         Say '（-Preview：只列出計畫，一個檔都沒動。）'
         return 0
     }
@@ -2716,8 +2762,7 @@ function Invoke-Update {
     # 基準線只記這一版發佈物的檔（跟 install 一樣「只記我們寫出去的」）。掃目標的 .codex／.agents 來記的話，
     # 使用者自己放進去的 skill、toml 會在這裡被記成工具檔，下一次升級就被判成「這一版刪掉的」刪掉。
     $bl = [ordered]@{}
-    foreach ($rel in $srcFiles) {
-        if ($rel -in $claudeConflicts) { continue }
+    foreach ($rel in $ours) {
         $p = Join-Path $Target $rel
         if (Test-Path $p) { $bl[$rel] = Get-ComparableSha $Target $rel }
     }
@@ -2727,11 +2772,13 @@ function Invoke-Update {
         'adopted'          = $false
         'files'            = $bl
     })
+    # 不只這次複製的：以前裝的、內容沒變所以沒重寫的那些也可能還帶著標記。
+    Clear-DownloadMark $Target $ours
     $script:Data.result = 'applied'
 
     # 新版的 toml 是原廠檔，裡面沒有 TUNING 區塊 —— 不重跑 apply，使用者的 effort 設定就沒生效。
     # hooks.json 只要內容換了（不管你有沒有改過它），Codex 那邊的信任就要重來。
-    $code = Complete-Install @() ($HooksRel -in @($unchanged + $modified + $added))
+    $code = Complete-Install @() $hooksChange
 
     # extension 不替你重裝（它是整台機器共用的），只在版本對不上時說一行。
     $installedExt = @(Get-InstalledExtensions)
@@ -3203,7 +3250,7 @@ function Write-UpgradeHow([string]$latest) {
         Say "VS Code：$($x.product) 裡的 extension 是 $($x.version)，還沒有一鍵升級（$MinUpgradeExtension 起才有）。先換 extension：從發佈頁下載附件 codex-sdlc-$latest.vsix，跑 code --install-extension codex-sdlc-$latest.vsix --force，重新載入視窗；之後點側欄的「有新版」就會直接升級這個專案。"
     }
     if ($new.Count -gt 0) { Say "VS Code：點側欄的「有新版 $latest」或狀態列選「升級到 $latest」—— 先列出會動哪些檔，你確認了才升級。" }
-    Say '終端機：把新版發佈物解壓到別處，然後 pwsh <發佈物>/.codex/scripts/sdlc.ps1 update -Target .'
+    Say '終端機：把新版發佈物解壓到別處，然後 pwsh -ExecutionPolicy Bypass -File <發佈物>/.codex/scripts/sdlc.ps1 update -Target .'
 }
 
 function Invoke-WhatsNew {
@@ -3670,6 +3717,7 @@ function Invoke-ManagedHooks {
         Copy-Item -LiteralPath $f.FullName -Destination (Join-Path $pkg "lib/$($f.Name)") -Force
         $copied += "lib/$($f.Name)"
     }
+    Clear-DownloadMark $pkg $copied
     [IO.File]::WriteAllText((Join-Path $pkg 'VERSION'), "$($v.contract)`n", $Utf8NoBom)
 
     $win = $ManagedDir.TrimEnd('\', '/'); $unix = $UnixManagedDir.TrimEnd('/')

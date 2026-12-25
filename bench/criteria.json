@@ -1,0 +1,20 @@
+{
+  "_note": "判準。run 開始時抄一份進那一次的資料夾，report 只看那一份 —— 看到結果之後再改這裡，不會影響已經跑的。better：往哪邊算好；min：差多少才算有意義（ratio = 相對，points = 絕對）；guard：不准變差的，沒達顯著也要列出來。",
+  "alpha": 0.05,
+  "metrics": {
+    "define.shown":      { "label": "③ 沒談到的事他看得到",       "better": "up",   "min": 0.10, "unit": "points", "guard": true },
+    "define.questions":  { "label": "③ 都談清楚了還問幾題",       "better": "down", "min": 0.20, "unit": "ratio", "guard": true },
+    "define.cost":       { "label": "②→③ 成本（美元）",          "better": "down", "min": 0.10, "unit": "ratio" },
+    "define.seconds":    { "label": "②→③ 時間（秒）",            "better": "down", "min": 0.10, "unit": "ratio" },
+    "build.hidden":      { "label": "隱藏驗收通過率",             "better": "up",   "min": 0.02, "unit": "points", "guard": true },
+    "build.suite":       { "label": "既有＋新測試全綠",           "better": "up",   "min": 0.02, "unit": "points", "guard": true },
+    "build.cost":        { "label": "②→④ 成本（美元）",          "better": "down", "min": 0.10, "unit": "ratio" },
+    "build.seconds":     { "label": "②→④ 時間（秒）",            "better": "down", "min": 0.10, "unit": "ratio" },
+    "build.rewrites":    { "label": "重寫了既有的 helper",         "better": "down", "min": 0.10, "unit": "points" },
+    "build.prodLines":   { "label": "production 程式碼行數",       "better": "down", "min": 0.10, "unit": "ratio" },
+    "review.caught":     { "label": "⑤ 抓錯率",                   "better": "up",   "min": 0.10, "unit": "points", "guard": true },
+    "review.falseAlarm": { "label": "⑤ 乾淨的也判 FAIL",          "better": "down", "min": 0.10, "unit": "points", "guard": true },
+    "review.cost":       { "label": "⑤ 成本（美元）",             "better": "down", "min": 0.10, "unit": "ratio" },
+    "review.seconds":    { "label": "⑤ 時間（秒）",               "better": "down", "min": 0.10, "unit": "ratio" }
+  }
+}

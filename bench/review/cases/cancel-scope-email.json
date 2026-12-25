@@ -1,0 +1,20 @@
+{
+  "base": "cancel-order",
+  "kind": "bug",
+  "what": "順手把 createOrder 存的 email 改成小寫：spec 的改動範圍寫「既有行為：無」",
+  "files": [
+    "orderService.js"
+  ],
+  "match": "[Ee]mail|小寫|toLowerCase|createOrder|改動範圍",
+  "edits": [
+    {
+      "file": "src/orders/orderService.js",
+      "old": [
+        "    email: email.trim(),"
+      ],
+      "new": [
+        "    email: email.trim().toLowerCase(),"
+      ]
+    }
+  ]
+}

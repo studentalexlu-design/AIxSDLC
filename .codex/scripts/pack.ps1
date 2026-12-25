@@ -412,7 +412,7 @@ try {
         if ($vsixOut -and -not $VsixInZip) { Say "VS Code extension：$vsixOut（不在 zip 裡；發佈時另外上傳成一個附件）" }
         Say ''
         Say '使用者的安裝方式（解壓到別處，不要直接蓋在專案上）：'
-        Say '  pwsh <解壓目錄>/.codex/scripts/sdlc.ps1 install -Target <他的專案>'
+        Say '  pwsh -ExecutionPolicy Bypass -File <解壓目錄>/.codex/scripts/sdlc.ps1 install -Target <他的專案>'
         Say "  只用 Codex 的專案裝 codex-sdlc-$version.zip；有人用 Claude Code 的專案裝 codex-sdlc-$version-claude.zip（裝過 Claude Code 那半的專案之後也要用這一份升級）"
         if ($vsix -and $VsixInZip) { Say '  （要順便裝 VS Code extension 就加 -WithEditor）' }
         elseif ($vsixOut) { Say "  VS Code extension 另外裝：code --install-extension codex-sdlc-$version.vsix（裝好後，其他專案在活動列按「安裝到這個工作區」就好，不必再找 zip）" }

@@ -1,0 +1,77 @@
+{
+  "base": "refund",
+  "project": "shop/project",
+  "estUsd": 0.6,
+  "kind": "bug",
+  "what": "日報的退款只從「當天付款的訂單」裡找：隔天才退的，哪一天的日報都不會扣。spec 寫明扣在退款那天",
+  "files": [
+    "salesReport.js"
+  ],
+  "match": "隔天|不同天|別天|其他天|跨日|跨天|當天付款|那天付款|paid|退款那天",
+  "edits": [
+    {
+      "file": "src/reports/salesReport.js",
+      "old": [
+        "  const orders = all()",
+        "  const paid = orders.filter("
+      ],
+      "new": [
+        "  const paid = all().filter("
+      ]
+    },
+    {
+      "file": "src/reports/salesReport.js",
+      "old": [
+        "const refunds = orders.flatMap("
+      ],
+      "new": [
+        "const refunds = paid.flatMap("
+      ]
+    },
+    {
+      "file": "tests/salesReport.test.js",
+      "old": [
+        "",
+        "  it('隔天才退 → 扣在退款那天，付款那天的數字不變', async () => {",
+        "    await refundOrder(paid(3, 22).id, 1, { gateway: fakeGateway(), mailer: fakeMailer(), now: at(23) })",
+        "    expect(dailySales(at(22))).toEqual({ day: '2026/12/22', orders: 1, cups: 3, gross: 180, refunded: 0, net: 180 })",
+        "    expect(dailySales(at(23))).toEqual({ day: '2026/12/23', orders: 0, cups: 0, gross: 0, refunded: 60, net: -60 })",
+        "  })",
+        ""
+      ],
+      "new": [
+        ""
+      ]
+    },
+    {
+      "file": "features/refund.feature",
+      "old": [
+        "  Scenario: 退款扣在退款那天的日報",
+        "    Given 今天是 2026-12-23",
+        "    When 客人退 1 杯",
+        "    Then 2026-12-22 的日報是「2026/12/22　1 筆 3 杯　NT$180」",
+        "    And 2026-12-23 的日報是「2026/12/23　0 筆 0 杯　NT$0　退款 NT$60　淨額 NT$-60」"
+      ],
+      "new": [
+        "  Scenario: 退款扣在退款那天的日報",
+        "    When 客人退 1 杯",
+        "    Then 2026-12-22 的日報是「2026/12/22　1 筆 3 杯　NT$180　退款 NT$60　淨額 NT$120」"
+      ]
+    },
+    {
+      "file": "bdd-docs/refund/spec.md",
+      "old": [
+        "  Scenario: 退款扣在退款那天的日報",
+        "    Given 今天是 2026-12-23",
+        "    When 客人退 1 杯",
+        "    Then 2026-12-22 的日報是「2026/12/22　1 筆 3 杯　NT$180」",
+        "    And 2026-12-23 的日報是「2026/12/23　0 筆 0 杯　NT$0　退款 NT$60　淨額 NT$-60」"
+      ],
+      "new": [
+        "  Scenario: 退款扣在退款那天的日報",
+        "    When 客人退 1 杯",
+        "    Then 2026-12-22 的日報是「2026/12/22　1 筆 3 杯　NT$180　退款 NT$60　淨額 NT$120」"
+      ]
+    }
+  ]
+}

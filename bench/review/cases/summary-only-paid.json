@@ -1,0 +1,20 @@
+{
+  "base": "order-summary",
+  "kind": "bug",
+  "what": "spec 寫「不是待付款」就加狀態，實作只認「已付款」；其他狀態會靜默漏掉",
+  "files": [
+    "orderService.js"
+  ],
+  "match": "STATUS\\.PAID|待付款|其他狀態|狀態",
+  "edits": [
+    {
+      "file": "src/orders/orderService.js",
+      "old": [
+        "  return order.status === STATUS.PENDING ? summary : `${summary}（${order.status}）`"
+      ],
+      "new": [
+        "  return order.status === STATUS.PAID ? `${summary}（已付款）` : summary"
+      ]
+    }
+  ]
+}

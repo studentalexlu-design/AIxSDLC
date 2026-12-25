@@ -140,6 +140,47 @@ Describe-Suite 'delivery-check / 交付得出去的那一份要綠' {
         } finally { Remove-Item $DcRoot -Recurse -Force -ErrorAction SilentlyContinue }
     }
 
+    It-Should '上一個需求還沒 commit 的 .feature 少了一條 → 紅，不算在這次的 .feature 頭上；這次沒有 .feature 也看' {
+        $other = "# feature-id: stock-alert`nFeature: 庫存提醒`n  Scenario: 低於門檻就提醒`n    When 檢查庫存`n    Then 提醒`n"
+        $lost  = "  Scenario: 剛好等於門檻不提醒`n    When 檢查庫存`n    Then 沒有提醒`n"
+        $spec  = "# stock-alert —— 庫存提醒`n`n``````gherkin`n$other$lost```````n`n## 交付 —— 2026-12-01`n- 殘留風險：無`n"
+        $bugSpec = "# cancel-order —— 修好取消按鈕`n`n回歸測試：tests/CancelTests.cs::已出貨不能取消`n$DcDelivery"
+        try {
+            foreach ($c in @{ n = '有 .feature'; bug = $false }, @{ n = '沒有 .feature'; bug = $true }) {
+                if ($c.bug) { New-DcProject -spec $bugSpec -feature '' } else { New-DcProject }
+                Write-DcFile 'bdd-docs/stock-alert/spec.md' $spec
+                Write-DcFile 'tests/Features/StockAlert.feature' "$other$lost"
+                Write-DcFile 'TestResults/run.trx' (New-DcTrx '未出貨的訂單可以取消', '已出貨的訂單不能取消')
+                $r = Invoke-Dc -NoResults:$c.bug
+                Assert-Equal 0 $r.exit "$($c.n)：沒動到上一個需求卻紅了；stdout: $($r.stdout)"
+                Write-DcFile 'tests/Features/StockAlert.feature' $other
+                Write-DcFile 'TestResults/run.trx' (New-DcTrx '未出貨的訂單可以取消', '已出貨的訂單不能取消')   # 重跑過測試：全綠
+                $r = Invoke-Dc -NoResults:$c.bug
+                Assert-Equal 2 $r.exit "$($c.n)：上一個需求少了一條卻交付得出去"
+                Assert-Equal 'other-feature-changed' ($r.codes -join '|') $c.n
+                Assert-Match '剛好等於門檻不提醒' (@($r.json.problems[0].items) -join '|')
+            }
+        } finally { Remove-Item $DcRoot -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    It-Should '迭代 1 交付過、還沒 commit 的情境在迭代 2 不見了 → 紅，算在這次的 .feature' {
+        $gone = "  Scenario: 取消後庫存回補`n    When 客戶取消訂單`n    Then 庫存加回`n"
+        try {
+            New-DcProject -feature ''                                       # .feature 還沒 commit
+            Write-DcFile 'tests/Features/CancelOrder.feature' $DcFeature
+            Write-DcFile 'TestResults/run.trx' (New-DcTrx '未出貨的訂單可以取消', '已出貨的訂單不能取消')
+            Assert-Equal 0 (Invoke-Dc).exit '只有一次迭代時要綠，不然下面紅的不是這件事'
+            $specFile = Join-Path $DcRoot 'bdd-docs/cancel-order/spec.md'
+            $iter1 = [IO.File]::ReadAllText($specFile) -replace "`r`n", "`n"
+            Write-DcFile 'bdd-docs/cancel-order/spec.md' ("# cancel-order —— 取消訂單`n`n``````gherkin`n# feature-id: cancel-order`nFeature: 取消訂單`n$gone```````n`n驗收層：application service`n`n## 交付 —— 2026-12-01`n- 殘留風險：無`n`n## 迭代 2 —— 現在這次`n" + $iter1)
+            $r = Invoke-Dc
+            Assert-Equal 2 $r.exit '迭代 1 的情境不見了卻交付得出去'
+            Assert-True ('gherkin' -in $r.codes) "codes: $($r.codes -join '|')"
+            Assert-Match '取消後庫存回補' (@($r.json.problems | Where-Object code -eq 'gherkin' | ForEach-Object { $_.items }) -join '|')
+            Assert-True ('other-feature-changed' -notin $r.codes) '自己的 .feature 被當成別的需求的'
+        } finally { Remove-Item $DcRoot -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
     It-Should '沒有 .feature 的需求（bug 修復、沒有行為變更）不要求結果檔' {
         New-DcProject -spec "# cancel-order —— 修好取消按鈕`n`n回歸測試：tests/CancelTests.cs::已出貨不能取消`n$DcDelivery" -feature ''
         try {

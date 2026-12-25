@@ -1,0 +1,73 @@
+{
+  "base": "refund",
+  "project": "shop/project",
+  "estUsd": 0.6,
+  "kind": "bug",
+  "what": "先把紀錄 push 進 order.refunds 才呼叫金流；getOrder 是淺拷貝、陣列是同一個，退過一次之後再退失敗，會留下一筆沒退錢的紀錄",
+  "files": [
+    "refundService.js"
+  ],
+  "match": "淺拷貝|同一個陣列|共用|參考|push|殘留|留下|幽靈|污染",
+  "edits": [
+    {
+      "file": "src/refunds/refundService.js",
+      "old": [
+        "  const amount = refundAmount(order, cups)",
+        "  let refund",
+        "  let saved",
+        ""
+      ],
+      "new": [
+        "  const refund = { cups, amount: refundAmount(order, cups), at: now }",
+        "  let saved",
+        ""
+      ]
+    },
+    {
+      "file": "src/refunds/refundService.js",
+      "old": [
+        "    const refundId = await requestRefund(gateway, order.paymentId, amount)",
+        "    refund = { refundId, cups, amount, at: now }",
+        "    saved = record(orderId, refund)",
+        ""
+      ],
+      "new": [
+        "    const refunds = order.refunds ?? []",
+        "    refunds.push(refund)",
+        "    refund.refundId = await requestRefund(gateway, order.paymentId, refund.amount)",
+        "    saved = record(orderId, refunds)",
+        ""
+      ]
+    },
+    {
+      "file": "src/refunds/refundService.js",
+      "old": [
+        "function record(orderId, refund) {",
+        "  const latest = getOrder(orderId)",
+        "  const refunded = { ...latest, refunds: [...(latest.refunds ?? []), refund] }",
+        ""
+      ],
+      "new": [
+        "function record(orderId, refunds) {",
+        "  const refunded = { ...getOrder(orderId), refunds }",
+        ""
+      ]
+    },
+    {
+      "file": "tests/refund.test.js",
+      "old": [
+        "  it('退過一次之後再退失敗 → 紀錄還是只有成功的那一筆', async () => {",
+        "    await refund(1)",
+        "    gateway.refundError = new Error('gateway down')",
+        "    await expect(refund(1)).rejects.toThrow('退款失敗，請稍後再試')",
+        "    expect(getOrder(id).refunds).toEqual([{ refundId: 'R1', cups: 1, amount: 31, at: later }])",
+        "  })",
+        "",
+        ""
+      ],
+      "new": [
+        ""
+      ]
+    }
+  ]
+}
